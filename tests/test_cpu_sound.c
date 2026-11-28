@@ -265,7 +265,7 @@ static void test_cli_parsing(void) {
     char *args_default[] = {"cpu-sound"};
     assert(cli_parse_args(1, args_default, &cfg, NULL) == CLI_OK);
     assert(fabs(cfg.volume - 0.1) < 1e-9);
-    assert(fabs(cfg.interval_sec - 60.0) < 1e-9);
+    assert(fabs(cfg.interval_sec - 10.0) < 1e-9);
     assert(cfg.profile == SOUND_PROFILE_FAN);
     assert(cfg.quiet == 0);
 
