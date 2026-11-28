@@ -5,10 +5,12 @@
 
 #include <signal.h>
 #include <stdio.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #define SAMPLE_RATE_HZ 44100.0
 #define POLL_INTERVAL_MS 100
+#define STATUS_BAR_WIDTH 16
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -26,6 +28,23 @@ static void format_bar(double pct, char *buf, size_t width) {
     buf[width] = '\0';
 }
 
+static int get_terminal_cols(void) {
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+        return (int)ws.ws_col;
+    }
+    return 80;
+}
+
+static const char *short_profile_label(SoundProfile profile) {
+    switch (profile) {
+        case SOUND_PROFILE_CVT:    return "CVT";
+        case SOUND_PROFILE_FAN:    return "Fan";
+        case SOUND_PROFILE_GEARED: return "Geared";
+        default:                   return "Sound";
+    }
+}
+
 static void print_header(const AppConfig *cfg) {
     printf("CPU Sound (");
     for (size_t i = 0; i < cfg->num_tracks; i++) {
@@ -34,7 +53,7 @@ static void print_header(const AppConfig *cfg) {
                sound_profile_name(cfg->tracks[i].profile),
                cfg->tracks[i].volume * 100.0);
     }
-    printf(") | Avg Window: %.1fs | Press Ctrl+C to stop\n", cfg->interval_sec);
+    printf(") | Avg: %.1fs | Press Ctrl+C to stop\n", cfg->interval_sec);
     fflush(stdout);
 }
 
@@ -45,17 +64,17 @@ static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, ch
     if (cfg->num_tracks == 1) {
         double rpm = audio_output_get_track_rpm(audio, 0);
         if (cfg->tracks[0].profile == SOUND_PROFILE_GEARED) {
-            snprintf(buf, buf_sz, "G%d | %5.0f RPM",
+            snprintf(buf, buf_sz, "G%d | %4.0f RPM",
                      audio_output_get_track_gear(audio, 0), rpm);
         } else {
-            snprintf(buf, buf_sz, "%5.0f RPM", rpm);
+            snprintf(buf, buf_sz, "%4.0f RPM", rpm);
         }
         return;
     }
 
     for (size_t i = 0; i < cfg->num_tracks && used + 1 < buf_sz; i++) {
         double rpm = audio_output_get_track_rpm(audio, i);
-        const char *name = sound_profile_name(cfg->tracks[i].profile);
+        const char *name = short_profile_label(cfg->tracks[i].profile);
         int written = 0;
         if (i > 0) {
             written = snprintf(buf + used, buf_sz - used, " | ");
@@ -116,6 +135,7 @@ int main(int argc, char *argv[]) {
     sigaction(SIGTERM, &sa, NULL);
 
     int is_tty = isatty(STDOUT_FILENO);
+    int prev_len = 0;
     if (!cfg.quiet) {
         print_header(&cfg);
     }
@@ -134,18 +154,33 @@ int main(int argc, char *argv[]) {
         }
 
         if (!cfg.quiet) {
-            char bar[25];
+            char bar[STATUS_BAR_WIDTH + 1];
             char telemetry[256];
-            format_bar(avg_cpu, bar, 24);
+            char line[512];
+            format_bar(avg_cpu, bar, STATUS_BAR_WIDTH);
             format_tracks_telemetry(&cfg, audio, telemetry, sizeof(telemetry));
             const char *therm_str = thermal_level_name(therm);
             const char *alarm_tag = thermal_level_is_normal(therm) ? "" : " [ALARM]";
+
+            int len = snprintf(
+                line,
+                sizeof(line),
+                "CPU:%5.1f%% | Avg(%gs):%5.1f%% | [%s] | %s | Therm:%s%s",
+                inst_cpu, cfg.interval_sec, avg_cpu, bar, telemetry, therm_str, alarm_tag
+            );
+            if (len < 0) len = 0;
+            if ((size_t)len >= sizeof(line)) len = (int)sizeof(line) - 1;
+
             if (is_tty) {
-                printf("\rCPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s | Therm: %s%s   ",
-                       inst_cpu, cfg.interval_sec, avg_cpu, bar, telemetry, therm_str, alarm_tag);
+                int cols = get_terminal_cols();
+                int prev_rows = (prev_len > 0 && cols > 0) ? ((prev_len - 1) / cols + 1) : 1;
+                if (prev_rows > 1) {
+                    printf("\x1b[%dA", prev_rows - 1);
+                }
+                printf("\r\x1b[J%s", line);
+                prev_len = len;
             } else {
-                printf("CPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s | Therm: %s%s\n",
-                       inst_cpu, cfg.interval_sec, avg_cpu, bar, telemetry, therm_str, alarm_tag);
+                printf("%s\n", line);
             }
             fflush(stdout);
         }
