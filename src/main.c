@@ -52,7 +52,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    AudioOutput *audio = audio_output_start(SAMPLE_RATE_HZ, cfg.volume);
+    AudioOutput *audio = audio_output_start(SAMPLE_RATE_HZ, cfg.volume, cfg.profile);
     if (!audio) {
         fprintf(stderr, "Error: failed to start macOS audio output\n");
         cpu_monitor_destroy(&monitor);
@@ -67,8 +67,8 @@ int main(int argc, char *argv[]) {
 
     int is_tty = isatty(STDOUT_FILENO);
     if (!cfg.quiet) {
-        printf("CPU Engine Sound (CVT) | Volume: %.0f%% | Avg Window: %.1fs | Press Ctrl+C to stop\n",
-               cfg.volume * 100.0, cfg.interval_sec);
+        printf("CPU Sound (%s) | Volume: %.0f%% | Avg Window: %.1fs | Press Ctrl+C to stop\n",
+               sound_profile_name(cfg.profile), cfg.volume * 100.0, cfg.interval_sec);
         fflush(stdout);
     }
 
@@ -85,10 +85,10 @@ int main(int argc, char *argv[]) {
             char bar[25];
             format_bar(avg_cpu, bar, 24);
             if (is_tty) {
-                printf("\rCPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %4.0f RPM   ",
+                printf("\rCPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %5.0f RPM   ",
                        inst_cpu, cfg.interval_sec, avg_cpu, bar, rpm);
             } else {
-                printf("CPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %4.0f RPM\n",
+                printf("CPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %5.0f RPM\n",
                        inst_cpu, cfg.interval_sec, avg_cpu, bar, rpm);
             }
             fflush(stdout);

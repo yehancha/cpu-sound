@@ -55,9 +55,10 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         out_stream,
         "Usage: %s [OPTIONS]\n"
         "\n"
-        "Plays a continuous CVT-style engine sound modulated by averaged CPU usage.\n"
+        "Plays a continuous engine or CPU fan sound modulated by averaged CPU usage.\n"
         "\n"
         "Options:\n"
+        "  -p, --profile <name>     Sound profile: cvt, fan (default: %s)\n"
         "  -v, --volume <level>     Output volume from 0.0 to 1.0, or 0%% to 100%%\n"
         "                           (default: %.1f)\n"
         "  -i, --interval <seconds> CPU usage averaging window in seconds, (0, 3600]\n"
@@ -65,6 +66,7 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         "  -q, --quiet              Disable live terminal status output\n"
         "  -h, --help               Show this help message and exit\n",
         name,
+        "cvt",
         DEFAULT_VOLUME,
         DEFAULT_INTERVAL_SEC
     );
@@ -75,10 +77,12 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
 
     cfg->volume = DEFAULT_VOLUME;
     cfg->interval_sec = DEFAULT_INTERVAL_SEC;
+    cfg->profile = DEFAULT_PROFILE;
     cfg->quiet = 0;
     cfg->show_help = 0;
 
     static const struct option long_opts[] = {
+        {"profile",  required_argument, NULL, 'p'},
         {"volume",   required_argument, NULL, 'v'},
         {"interval", required_argument, NULL, 'i'},
         {"quiet",    no_argument,       NULL, 'q'},
@@ -91,8 +95,18 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     opterr = 0;
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "v:i:qh", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "p:v:i:qh", long_opts, NULL)) != -1) {
         switch (opt) {
+            case 'p':
+                if (sound_profile_from_str(optarg, &cfg->profile) != 0) {
+                    if (err_stream) {
+                        fprintf(err_stream,
+                                "Error: unknown profile '%s' (expected 'cvt' or 'fan')\n",
+                                optarg);
+                    }
+                    return CLI_ERROR;
+                }
+                break;
             case 'v':
                 if (parse_volume_value(optarg, &cfg->volume) != 0) {
                     if (err_stream) {

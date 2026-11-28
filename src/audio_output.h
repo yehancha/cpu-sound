@@ -6,9 +6,9 @@
 typedef struct AudioOutput AudioOutput;
 
 /* Creates and starts a continuous CoreAudio AudioQueue output stream
- * using the provided sample rate (e.g., 44100.0) and initial volume [0.0, 1.0].
+ * using the provided sample rate (e.g., 44100.0), volume [0.0, 1.0], and profile.
  * Returns NULL on failure. */
-AudioOutput *audio_output_start(double sample_rate, double volume);
+AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile profile);
 
 /* Updates target CPU usage [0.0, 100.0] for the running audio stream. */
 void audio_output_set_cpu(AudioOutput *out, double cpu_pct);

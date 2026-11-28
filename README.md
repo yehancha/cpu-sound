@@ -1,12 +1,14 @@
 # cpu-sound
 
-A lightweight macOS terminal app that synthesizes a continuous CVT-style engine sound driven by your system's moving-average CPU usage.
+A lightweight macOS terminal app that synthesizes a continuous engine or CPU fan sound driven by your system's moving-average CPU usage.
 
 ## Features
 
-- **Continuous CVT engine synthesis**: Smoothly sweeps virtual RPM (800–6500 RPM) based on CPU load with no gear shifts.
-- **Sliding-window CPU averaging**: Samples host CPU load via macOS Mach APIs and averages it over a configurable time window (default: **10 seconds**).
-- **Configurable CLI parameters**: Pass volume and averaging interval via flags, or run with defaults.
+- **Sound profiles**:
+  - `cvt` (default): Continuous CVT-style combustion engine purr sweeping 800–6500 RPM with no gear shifts.
+  - `fan`: Continuous CPU cooling fan airflow whoosh and subtle 7-blade passing hum sweeping 1200–5600 RPM.
+- **Sliding-window CPU averaging**: Samples host CPU load via macOS Mach APIs and averages it over a configurable time window (default: **30 seconds**).
+- **Configurable CLI parameters**: Pass profile, volume (default: **0.1**), and averaging interval via flags, or run with defaults.
 - **Zero external dependencies**: Built with standard C11 and macOS `AudioToolbox`.
 
 ## Build & Run
@@ -19,8 +21,9 @@ make
 ### Options
 
 ```text
--v, --volume <level>     Output volume from 0.0 to 1.0, or 0% to 100% (default: 0.5)
--i, --interval <seconds> CPU usage averaging window in seconds (default: 10.0)
+-p, --profile <name>     Sound profile: cvt, fan (default: cvt)
+-v, --volume <level>     Output volume from 0.0 to 1.0, or 0% to 100% (default: 0.1)
+-i, --interval <seconds> CPU usage averaging window in seconds (default: 30.0)
 -q, --quiet              Disable live terminal status output
 -h, --help               Show help message and exit
 ```
@@ -28,8 +31,9 @@ make
 Examples:
 
 ```sh
-./cpu-sound --volume 0.3 --interval 5
-./cpu-sound -v 75% -i 15
+./cpu-sound --profile fan
+./cpu-sound --profile fan --volume 0.25 --interval 10
+./cpu-sound -v 30% -i 15
 ```
 
 Press `Ctrl+C` to stop.

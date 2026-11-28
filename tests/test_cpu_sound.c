@@ -63,18 +63,18 @@ static double measure_zero_crossing_rate(const float *buf, size_t n, double sr) 
     return ((double)crossings * 0.5) / duration;
 }
 
-static void test_engine_synth_cvt_continuity(void) {
-    /* CVT RPM curve must be strictly monotonically increasing (no gear shifts) */
+static void verify_profile_synthesis(SoundProfile profile) {
+    /* RPM curve must be strictly monotonically increasing (no gear shifts) */
     double prev_rpm = 0.0;
     for (int pct = 0; pct <= 100; pct++) {
-        double rpm = engine_synth_load_to_rpm((double)pct / 100.0);
+        double rpm = engine_synth_load_to_rpm(profile, (double)pct / 100.0);
         assert(rpm > prev_rpm);
         prev_rpm = rpm;
     }
 
     /* Zero volume produces silence */
     EngineSynth silent;
-    engine_synth_init(&silent, 44100.0, 0.0);
+    engine_synth_init(&silent, 44100.0, 0.0, profile);
     engine_synth_set_cpu(&silent, 75.0);
     float sbuf[2048];
     engine_synth_render_f32(&silent, sbuf, 2048);
@@ -84,8 +84,8 @@ static void test_engine_synth_cvt_continuity(void) {
 
     /* Pitch increases smoothly from low CPU to high CPU */
     EngineSynth synth_low, synth_high;
-    engine_synth_init(&synth_low, 44100.0, 0.8);
-    engine_synth_init(&synth_high, 44100.0, 0.8);
+    engine_synth_init(&synth_low, 44100.0, 0.8, profile);
+    engine_synth_init(&synth_high, 44100.0, 0.8, profile);
     engine_synth_set_cpu(&synth_low, 5.0);
     engine_synth_set_cpu(&synth_high, 90.0);
 
@@ -124,26 +124,39 @@ static void test_engine_synth_cvt_continuity(void) {
     free(buf_high);
 }
 
+static void test_engine_synth_profiles(void) {
+    SoundProfile prof;
+    assert(sound_profile_from_str("cvt", &prof) == 0 && prof == SOUND_PROFILE_CVT);
+    assert(sound_profile_from_str("Fan", &prof) == 0 && prof == SOUND_PROFILE_FAN);
+    assert(sound_profile_from_str("unknown", &prof) != 0);
+
+    verify_profile_synthesis(SOUND_PROFILE_CVT);
+    verify_profile_synthesis(SOUND_PROFILE_FAN);
+}
+
 static void test_cli_parsing(void) {
     AppConfig cfg;
 
     /* Default values when no arguments passed */
     char *args_default[] = {"cpu-sound"};
     assert(cli_parse_args(1, args_default, &cfg, NULL) == CLI_OK);
-    assert(fabs(cfg.volume - 0.5) < 1e-9);
-    assert(fabs(cfg.interval_sec - 10.0) < 1e-9);
+    assert(fabs(cfg.volume - 0.1) < 1e-9);
+    assert(fabs(cfg.interval_sec - 30.0) < 1e-9);
+    assert(cfg.profile == SOUND_PROFILE_CVT);
     assert(cfg.quiet == 0);
 
-    /* Explicit float volume & interval */
-    char *args_custom[] = {"cpu-sound", "--volume", "0.85", "--interval", "5.5", "--quiet"};
-    assert(cli_parse_args(6, args_custom, &cfg, NULL) == CLI_OK);
+    /* Explicit float volume, interval, and fan profile */
+    char *args_custom[] = {"cpu-sound", "--profile", "fan", "--volume", "0.85", "--interval", "5.5", "--quiet"};
+    assert(cli_parse_args(8, args_custom, &cfg, NULL) == CLI_OK);
+    assert(cfg.profile == SOUND_PROFILE_FAN);
     assert(fabs(cfg.volume - 0.85) < 1e-9);
     assert(fabs(cfg.interval_sec - 5.5) < 1e-9);
     assert(cfg.quiet == 1);
 
     /* Percentage volume & short flags */
-    char *args_pct[] = {"cpu-sound", "-v", "75%", "-i", "15"};
-    assert(cli_parse_args(5, args_pct, &cfg, NULL) == CLI_OK);
+    char *args_pct[] = {"cpu-sound", "-p", "CVT", "-v", "75%", "-i", "15"};
+    assert(cli_parse_args(7, args_pct, &cfg, NULL) == CLI_OK);
+    assert(cfg.profile == SOUND_PROFILE_CVT);
     assert(fabs(cfg.volume - 0.75) < 1e-9);
     assert(fabs(cfg.interval_sec - 15.0) < 1e-9);
 
@@ -152,7 +165,10 @@ static void test_cli_parsing(void) {
     assert(cli_parse_args(2, args_help, &cfg, NULL) == CLI_EXIT_HELP);
     assert(cfg.show_help == 1);
 
-    /* Invalid volume / interval / unknown flags */
+    /* Invalid profile / volume / interval / unknown flags */
+    char *args_bad_prof[] = {"cpu-sound", "-p", "diesel"};
+    assert(cli_parse_args(3, args_bad_prof, &cfg, NULL) == CLI_ERROR);
+
     char *args_bad_vol1[] = {"cpu-sound", "-v", "-0.1"};
     assert(cli_parse_args(3, args_bad_vol1, &cfg, NULL) == CLI_ERROR);
 
@@ -168,7 +184,7 @@ static void test_cli_parsing(void) {
 
 int main(void) {
     test_cpu_monitor_sliding_window();
-    test_engine_synth_cvt_continuity();
+    test_engine_synth_profiles();
     test_cli_parsing();
     printf("All tests passed!\n");
     return 0;

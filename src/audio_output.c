@@ -37,12 +37,12 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
     AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
 }
 
-AudioOutput *audio_output_start(double sample_rate, double volume) {
+AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile profile) {
     AudioOutput *out = calloc(1, sizeof(AudioOutput));
     if (!out) return NULL;
 
     double sr = (sample_rate > 0.0) ? sample_rate : 44100.0;
-    engine_synth_init(&out->synth, sr, volume);
+    engine_synth_init(&out->synth, sr, volume, profile);
     atomic_init(&out->target_cpu_pct, 0.0);
     atomic_init(&out->current_rpm, out->synth.current_rpm);
     atomic_init(&out->stopping, 0);

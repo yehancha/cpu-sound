@@ -1,14 +1,18 @@
 #ifndef CLI_H
 #define CLI_H
 
+#include "engine_synth.h"
+
 #include <stdio.h>
 
-#define DEFAULT_VOLUME 0.5
-#define DEFAULT_INTERVAL_SEC 10.0
+#define DEFAULT_VOLUME 0.1
+#define DEFAULT_INTERVAL_SEC 30.0
+#define DEFAULT_PROFILE SOUND_PROFILE_CVT
 
 typedef struct {
     double volume;
     double interval_sec;
+    SoundProfile profile;
     int quiet;
     int show_help;
 } AppConfig;
