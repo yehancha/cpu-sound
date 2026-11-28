@@ -13,7 +13,9 @@ struct AudioOutput {
     AudioQueueBufferRef buffers[AUDIO_NUM_BUFFERS];
     EngineSynth synth;
     _Atomic double target_cpu_pct;
+    _Atomic double inst_cpu_pct;
     _Atomic double current_rpm;
+    _Atomic int current_gear;
     _Atomic int stopping;
 };
 
@@ -25,14 +27,16 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
         return;
     }
 
-    double cpu = atomic_load_explicit(&out->target_cpu_pct, memory_order_relaxed);
-    engine_synth_set_cpu(&out->synth, cpu);
+    double avg_cpu = atomic_load_explicit(&out->target_cpu_pct, memory_order_relaxed);
+    double inst_cpu = atomic_load_explicit(&out->inst_cpu_pct, memory_order_relaxed);
+    engine_synth_set_cpu_state(&out->synth, avg_cpu, inst_cpu);
 
     int16_t *pcm = (int16_t *)buf->mAudioData;
     engine_synth_render_i16(&out->synth, pcm, AUDIO_BUFFER_FRAMES);
     buf->mAudioDataByteSize = AUDIO_BUFFER_FRAMES * sizeof(int16_t);
 
     atomic_store_explicit(&out->current_rpm, out->synth.current_rpm, memory_order_relaxed);
+    atomic_store_explicit(&out->current_gear, out->synth.current_gear, memory_order_relaxed);
 
     AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
 }
@@ -44,7 +48,9 @@ AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile 
     double sr = (sample_rate > 0.0) ? sample_rate : 44100.0;
     engine_synth_init(&out->synth, sr, volume, profile);
     atomic_init(&out->target_cpu_pct, 0.0);
+    atomic_init(&out->inst_cpu_pct, 0.0);
     atomic_init(&out->current_rpm, out->synth.current_rpm);
+    atomic_init(&out->current_gear, out->synth.current_gear);
     atomic_init(&out->stopping, 0);
 
     AudioStreamBasicDescription fmt = {0};
@@ -92,14 +98,24 @@ AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile 
     return out;
 }
 
-void audio_output_set_cpu(AudioOutput *out, double cpu_pct) {
+void audio_output_set_cpu_state(AudioOutput *out, double avg_cpu_pct, double inst_cpu_pct) {
     if (!out) return;
-    atomic_store_explicit(&out->target_cpu_pct, cpu_pct, memory_order_relaxed);
+    atomic_store_explicit(&out->target_cpu_pct, avg_cpu_pct, memory_order_relaxed);
+    atomic_store_explicit(&out->inst_cpu_pct, inst_cpu_pct, memory_order_relaxed);
+}
+
+void audio_output_set_cpu(AudioOutput *out, double cpu_pct) {
+    audio_output_set_cpu_state(out, cpu_pct, cpu_pct);
 }
 
 double audio_output_get_rpm(AudioOutput *out) {
     if (!out) return 0.0;
     return atomic_load_explicit(&out->current_rpm, memory_order_relaxed);
+}
+
+int audio_output_get_gear(AudioOutput *out) {
+    if (!out) return 1;
+    return atomic_load_explicit(&out->current_gear, memory_order_relaxed);
 }
 
 void audio_output_stop(AudioOutput *out) {

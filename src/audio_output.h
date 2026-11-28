@@ -10,11 +10,17 @@ typedef struct AudioOutput AudioOutput;
  * Returns NULL on failure. */
 AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile profile);
 
+/* Updates both averaged and instantaneous CPU usage [0.0, 100.0] for the running stream. */
+void audio_output_set_cpu_state(AudioOutput *out, double avg_cpu_pct, double inst_cpu_pct);
+
 /* Updates target CPU usage [0.0, 100.0] for the running audio stream. */
 void audio_output_set_cpu(AudioOutput *out, double cpu_pct);
 
-/* Returns the synthesizer's latest smoothed CVT RPM. */
+/* Returns the synthesizer's latest smoothed RPM. */
 double audio_output_get_rpm(AudioOutput *out);
+
+/* Returns the active gear [1..5] (used by the geared profile). */
+int audio_output_get_gear(AudioOutput *out);
 
 /* Smoothly stops and frees the AudioOutput instance. */
 void audio_output_stop(AudioOutput *out);

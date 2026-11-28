@@ -58,7 +58,7 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         "Plays a continuous engine or CPU fan sound modulated by averaged CPU usage.\n"
         "\n"
         "Options:\n"
-        "  -p, --profile <name>     Sound profile: cvt, fan (default: %s)\n"
+        "  -p, --profile <name>     Sound profile: cvt, fan, geared (default: %s)\n"
         "  -v, --volume <level>     Output volume from 0.0 to 1.0, or 0%% to 100%%\n"
         "                           (default: %.1f)\n"
         "  -i, --interval <seconds> CPU usage averaging window in seconds, (0, 3600]\n"
@@ -66,7 +66,7 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         "  -q, --quiet              Disable live terminal status output\n"
         "  -h, --help               Show this help message and exit\n",
         name,
-        "cvt",
+        "fan",
         DEFAULT_VOLUME,
         DEFAULT_INTERVAL_SEC
     );
@@ -101,7 +101,7 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
                 if (sound_profile_from_str(optarg, &cfg->profile) != 0) {
                     if (err_stream) {
                         fprintf(err_stream,
-                                "Error: unknown profile '%s' (expected 'cvt' or 'fan')\n",
+                                "Error: unknown profile '%s' (expected 'cvt', 'fan', or 'geared')\n",
                                 optarg);
                     }
                     return CLI_ERROR;

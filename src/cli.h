@@ -6,8 +6,8 @@
 #include <stdio.h>
 
 #define DEFAULT_VOLUME 0.1
-#define DEFAULT_INTERVAL_SEC 30.0
-#define DEFAULT_PROFILE SOUND_PROFILE_CVT
+#define DEFAULT_INTERVAL_SEC 60.0
+#define DEFAULT_PROFILE SOUND_PROFILE_FAN
 
 typedef struct {
     double volume;

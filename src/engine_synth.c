@@ -8,6 +8,10 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+#define NUM_GEARS 5
+#define GEAR_SHIFT_DURATION_SEC 0.20
+#define GEAR_SHIFT_COOLDOWN_REV_SEC 1.60
+
 typedef struct {
     const char *key;
     const char *display_name;
@@ -18,9 +22,15 @@ typedef struct {
 } ProfileSpec;
 
 static const ProfileSpec PROFILE_SPECS[] = {
-    { "cvt", "CVT",     SOUND_PROFILE_CVT,  800.0, 6500.0, 0.85 },
-    { "fan", "CPU Fan", SOUND_PROFILE_FAN, 1200.0, 5600.0, 0.85 }
+    { "cvt",    "CVT",       SOUND_PROFILE_CVT,     800.0, 6500.0, 0.85 },
+    { "fan",    "CPU Fan",   SOUND_PROFILE_FAN,    1200.0, 5600.0, 0.85 },
+    { "geared", "Geared 5AT", SOUND_PROFILE_GEARED, 800.0, 6500.0, 1.00 }
 };
+
+/* Overall drive ratios for 5-speed automatic transmission (Gear 1..5). */
+static const double GEAR_RATIOS[NUM_GEARS] = { 3.80, 2.40, 1.62, 1.16, 0.88 };
+/* Minimum hold time (seconds) after shifting into gear 1..5 to avoid rushed top-gear shifts. */
+static const double GEAR_HOLD_SEC[NUM_GEARS] = { 0.55, 0.65, 1.00, 1.45, 1.85 };
 
 static const ProfileSpec *get_profile_spec(SoundProfile profile) {
     for (size_t i = 0; i < sizeof(PROFILE_SPECS) / sizeof(PROFILE_SPECS[0]); i++) {
@@ -90,10 +100,26 @@ void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, So
     if (!synth) return;
     synth->sample_rate = (sample_rate > 0.0) ? sample_rate : 44100.0;
     synth->volume = clamp_d(volume, 0.0, 1.0);
-    synth->profile = (profile == SOUND_PROFILE_FAN) ? SOUND_PROFILE_FAN : SOUND_PROFILE_CVT;
+    if (profile == SOUND_PROFILE_FAN || profile == SOUND_PROFILE_GEARED) {
+        synth->profile = profile;
+    } else {
+        synth->profile = SOUND_PROFILE_CVT;
+    }
     synth->target_cpu_pct = 0.0;
+    synth->inst_cpu_pct = 0.0;
     synth->smoothed_load = 0.0;
     synth->current_rpm = engine_synth_load_to_rpm(synth->profile, 0.0);
+
+    synth->current_gear = 1;
+    synth->vehicle_speed = 0.0;
+    synth->fast_load = 0.0;
+    synth->slow_load = 0.0;
+    synth->throttle = 0.0;
+    synth->shift_timer = 0.0;
+    synth->shift_cooldown = 0.0;
+    synth->last_shift_dir = 0;
+    synth->shift_start_rpm = synth->current_rpm;
+
     synth->phase = 0.0;
     synth->sub_phase = 0.0;
     synth->lfo_phase = 0.0;
@@ -107,9 +133,14 @@ void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, So
     synth->rng_state = 0x12345678u;
 }
 
-void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct) {
+void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double inst_cpu_pct) {
     if (!synth) return;
-    synth->target_cpu_pct = clamp_d(cpu_pct, 0.0, 100.0);
+    synth->target_cpu_pct = clamp_d(avg_cpu_pct, 0.0, 100.0);
+    synth->inst_cpu_pct = clamp_d(inst_cpu_pct, 0.0, 100.0);
+}
+
+void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct) {
+    engine_synth_set_cpu_state(synth, cpu_pct, cpu_pct);
 }
 
 void engine_synth_set_volume(EngineSynth *synth, double volume) {
@@ -117,7 +148,13 @@ void engine_synth_set_volume(EngineSynth *synth, double volume) {
     synth->volume = clamp_d(volume, 0.0, 1.0);
 }
 
-static double synth_cvt_sample(EngineSynth *synth, double load, double rpm, double *out_cutoff_hz, double *out_level) {
+static double synth_engine_combustion(
+    EngineSynth *synth,
+    double load,
+    double rpm,
+    double *out_cutoff_hz,
+    double *out_level
+) {
     const double sr = synth->sample_rate;
     const double two_pi = 2.0 * M_PI;
     const double noise_alpha = 1.0 - exp(-two_pi * 420.0 / sr);
@@ -144,7 +181,7 @@ static double synth_cvt_sample(EngineSynth *synth, double load, double rpm, doub
         0.34 * sin(2.0 * p + 0.4) +          /* 2x body harmonic */
         0.18 * harm_balance * sin(3.0 * p) + /* 3x midrange growl */
         0.10 * harm_balance * sin(4.0 * p) + /* 4x intake bite */
-        0.05 * harm_balance * sin(6.0 * p);  /* 6x subtle CVT/mechanical sheen */
+        0.05 * harm_balance * sin(6.0 * p);  /* 6x mechanical sheen */
 
     double drive = 1.15 + 1.25 * load;
     double shaped = tanh(pulse * drive);
@@ -157,6 +194,121 @@ static double synth_cvt_sample(EngineSynth *synth, double load, double rpm, doub
     *out_cutoff_hz = 240.0 + 1150.0 * pow(load, 0.9);
     *out_level = 0.55 + 0.35 * load;
     return shaped + air_noise;
+}
+
+static double geared_gear_rpm(int gear, double speed) {
+    int idx = gear - 1;
+    if (idx < 0) idx = 0;
+    if (idx >= NUM_GEARS) idx = NUM_GEARS - 1;
+    double shaped_speed = pow(clamp_d(speed, 0.0, 1.0), 1.20);
+    double rpm = 800.0 + shaped_speed * GEAR_RATIOS[idx] * (6500.0 - 800.0);
+    return clamp_d(rpm, 800.0, 6800.0);
+}
+
+static double synth_geared_sample(EngineSynth *synth, double avg_load, double inst_load, double *out_cutoff_hz, double *out_level) {
+    const double sr = synth->sample_rate;
+    const double dt = 1.0 / sr;
+
+    /* Detect real sudden spikes while ignoring minor background CPU jitter:
+     * fast_load (~250 ms) filters brief 100 ms blips; slow_load (~1.4 s) tracks baseline. */
+    double spike_input = fmax(avg_load, inst_load);
+    double fast_alpha = 1.0 - exp(-dt / 0.25);
+    double slow_alpha = 1.0 - exp(-dt / 1.40);
+    synth->fast_load += fast_alpha * (spike_input - synth->fast_load);
+    synth->slow_load += slow_alpha * (avg_load - synth->slow_load);
+
+    /* 8% CPU deadzone prevents normal desktop micro-fluctuations from triggering kickdowns. */
+    double delta_spike = fmax(0.0, synth->fast_load - synth->slow_load - 0.08);
+    double raw_throttle = clamp_d(delta_spike * 2.5 + 0.06 * avg_load, 0.0, 1.0);
+
+    /* Deliberate throttle attack (~180 ms) and gradual settle release (~2.2 s)
+     * so lifting off CPU load does not dump shift points and rush top gears. */
+    double thr_tau = (raw_throttle > synth->throttle) ? 0.18 : 2.20;
+    double thr_alpha = 1.0 - exp(-dt / thr_tau);
+    synth->throttle += thr_alpha * (raw_throttle - synth->throttle);
+
+    /* Vehicle road speed tracks averaged CPU load with realistic inertia */
+    double spd_tau = (avg_load > synth->vehicle_speed) ? 0.50 : 1.40;
+    double spd_alpha = 1.0 - exp(-dt / spd_tau);
+    synth->vehicle_speed += spd_alpha * (avg_load - synth->vehicle_speed);
+
+    double throttle = synth->throttle;
+    double speed = synth->vehicle_speed;
+
+    /* Slightly progressive relaxed shift points in upper gears spread shifts cleanly:
+     * Relaxed: 2600 RPM (G1->2) up to 2850 RPM (G4->5); Spike: up to ~5900 RPM. */
+    double gear_bias = (double)(synth->current_gear - 1) * 80.0;
+    double upshift_rpm = (2600.0 + gear_bias) + (3300.0 - gear_bias) * throttle;
+    double downshift_rpm = 1200.0 + 2200.0 * throttle;
+
+    double target_rpm = geared_gear_rpm(synth->current_gear, speed);
+
+    if (synth->shift_timer > 0.0) {
+        synth->shift_timer -= dt;
+        if (synth->shift_timer < 0.0) synth->shift_timer = 0.0;
+    }
+    if (synth->shift_cooldown > 0.0) {
+        synth->shift_cooldown -= dt;
+        if (synth->shift_cooldown < 0.0) synth->shift_cooldown = 0.0;
+    }
+
+    if (synth->shift_timer <= 0.0) {
+        int want_up = (synth->current_gear < NUM_GEARS && target_rpm >= upshift_rpm);
+        int want_down = (synth->current_gear > 1 && target_rpm <= downshift_rpm);
+
+        /* Enforce per-gear dwell cooldowns (longer in upper gears & on reversals)
+         * unless near redline or stall. */
+        int allow_up = want_up && (
+            synth->shift_cooldown <= 0.0 ||
+            (synth->last_shift_dir == 1 && target_rpm >= 6200.0)
+        );
+        int allow_down = want_down && (
+            synth->shift_cooldown <= 0.0 ||
+            (synth->last_shift_dir == -1 && target_rpm <= 950.0)
+        );
+
+        if (allow_up) {
+            int rev = (synth->last_shift_dir == -1);
+            synth->shift_start_rpm = synth->current_rpm;
+            synth->current_gear++;
+            synth->shift_timer = GEAR_SHIFT_DURATION_SEC;
+            double hold = GEAR_HOLD_SEC[synth->current_gear - 1];
+            synth->shift_cooldown = (rev && GEAR_SHIFT_COOLDOWN_REV_SEC > hold)
+                ? GEAR_SHIFT_COOLDOWN_REV_SEC
+                : hold;
+            synth->last_shift_dir = 1;
+            target_rpm = geared_gear_rpm(synth->current_gear, speed);
+        } else if (allow_down) {
+            int rev = (synth->last_shift_dir == 1);
+            synth->shift_start_rpm = synth->current_rpm;
+            synth->current_gear--;
+            synth->shift_timer = GEAR_SHIFT_DURATION_SEC;
+            double hold = GEAR_HOLD_SEC[synth->current_gear - 1];
+            synth->shift_cooldown = (rev && GEAR_SHIFT_COOLDOWN_REV_SEC > hold)
+                ? GEAR_SHIFT_COOLDOWN_REV_SEC
+                : hold;
+            synth->last_shift_dir = -1;
+            target_rpm = geared_gear_rpm(synth->current_gear, speed);
+        }
+    }
+
+    /* Smooth RPM transition during clutch/torque-converter engagement */
+    double effective_rpm = target_rpm;
+    double shift_dip = 1.0;
+    if (synth->shift_timer > 0.0) {
+        double progress = 1.0 - (synth->shift_timer / GEAR_SHIFT_DURATION_SEC);
+        double ease = progress * progress * (3.0 - 2.0 * progress);
+        effective_rpm = synth->shift_start_rpm + ease * (target_rpm - synth->shift_start_rpm);
+        /* Brief torque cut during shift */
+        shift_dip = 1.0 - 0.22 * sin(M_PI * progress);
+    }
+    synth->current_rpm = effective_rpm;
+
+    double rpm_load = clamp_d((effective_rpm - 800.0) / (6500.0 - 800.0), 0.0, 1.0);
+    double acoustic_load = clamp_d(0.70 * rpm_load + 0.30 * throttle, 0.0, 1.0);
+    double raw = synth_engine_combustion(synth, acoustic_load, effective_rpm, out_cutoff_hz, out_level);
+    *out_level *= shift_dip;
+    return raw;
 }
 
 static double synth_fan_sample(EngineSynth *synth, double load, double rpm) {
@@ -227,20 +379,28 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
     /* Smooth load transitions (~180 ms time constant) so pitch glides cleanly. */
     const double load_alpha = 1.0 - exp(-1.0 / (0.18 * sr));
     const double target_load = synth->target_cpu_pct / 100.0;
+    const double inst_load = synth->inst_cpu_pct / 100.0;
 
     for (size_t i = 0; i < num_frames; i++) {
         synth->smoothed_load += load_alpha * (target_load - synth->smoothed_load);
         double load = clamp_d(synth->smoothed_load, 0.0, 1.0);
-        double rpm = engine_synth_load_to_rpm(synth->profile, load);
-        synth->current_rpm = rpm;
 
         double filtered = 0.0;
         if (synth->profile == SOUND_PROFILE_FAN) {
+            double rpm = engine_synth_load_to_rpm(synth->profile, load);
+            synth->current_rpm = rpm;
             filtered = synth_fan_sample(synth, load, rpm);
         } else {
             double cutoff_hz = 500.0;
             double level = 0.5;
-            double raw = synth_cvt_sample(synth, load, rpm, &cutoff_hz, &level);
+            double raw = 0.0;
+            if (synth->profile == SOUND_PROFILE_GEARED) {
+                raw = synth_geared_sample(synth, target_load, inst_load, &cutoff_hz, &level);
+            } else {
+                double rpm = engine_synth_load_to_rpm(synth->profile, load);
+                synth->current_rpm = rpm;
+                raw = synth_engine_combustion(synth, load, rpm, &cutoff_hz, &level);
+            }
             double lp_alpha = 1.0 - exp(-two_pi * cutoff_hz / sr);
             synth->lp_state1 += lp_alpha * (raw - synth->lp_state1);
             synth->lp_state2 += lp_alpha * (synth->lp_state1 - synth->lp_state2);

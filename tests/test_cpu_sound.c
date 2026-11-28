@@ -124,14 +124,137 @@ static void verify_profile_synthesis(SoundProfile profile) {
     free(buf_high);
 }
 
+static void test_geared_automatic_transmission(void) {
+    float buf[2048];
+
+    /* 1. Slow CPU ramp (5% -> 80% over 12s): relaxed early shifts */
+    EngineSynth slow;
+    engine_synth_init(&slow, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    assert(slow.current_gear == 1);
+
+    int prev_gear = slow.current_gear;
+    double prev_rpm = slow.current_rpm;
+    int max_gear_slow = 1;
+    double max_upshift_rpm_slow = 0.0;
+    int upshifts_slow = 0;
+
+    const int slow_steps = 120; /* 12s in 100ms steps */
+    for (int s = 0; s < slow_steps; s++) {
+        double pct = 5.0 + (75.0 * (double)s / (double)(slow_steps - 1));
+        engine_synth_set_cpu_state(&slow, pct, pct);
+        /* Render ~100ms in chunks */
+        for (int c = 0; c < 2; c++) {
+            engine_synth_render_f32(&slow, buf, 2048);
+            if (slow.current_gear > prev_gear) {
+                upshifts_slow++;
+                if (prev_rpm > max_upshift_rpm_slow) max_upshift_rpm_slow = prev_rpm;
+            }
+            if (slow.current_gear > max_gear_slow) max_gear_slow = slow.current_gear;
+            prev_gear = slow.current_gear;
+            prev_rpm = slow.current_rpm;
+        }
+    }
+    assert(upshifts_slow >= 4);
+    assert(max_gear_slow == 5);
+    assert(max_upshift_rpm_slow < 3600.0);
+
+    /* 2. Sudden CPU spike (5% -> 90%): high-RPM gear shifts */
+    EngineSynth spike;
+    engine_synth_init(&spike, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_set_cpu_state(&spike, 5.0, 5.0);
+    for (int c = 0; c < 10; c++) {
+        engine_synth_render_f32(&spike, buf, 2048);
+    }
+
+    engine_synth_set_cpu_state(&spike, 90.0, 95.0);
+    prev_gear = spike.current_gear;
+    prev_rpm = spike.current_rpm;
+    int max_gear_spike = 1;
+    double max_upshift_rpm_spike = 0.0;
+    int upshifts_spike = 0;
+
+    for (int c = 0; c < 135; c++) { /* ~6.3s */
+        engine_synth_render_f32(&spike, buf, 2048);
+        if (spike.current_gear > prev_gear) {
+            upshifts_spike++;
+            if (prev_rpm > max_upshift_rpm_spike) max_upshift_rpm_spike = prev_rpm;
+        }
+        if (spike.current_gear > max_gear_spike) max_gear_spike = spike.current_gear;
+        prev_gear = spike.current_gear;
+        prev_rpm = spike.current_rpm;
+    }
+    assert(upshifts_spike >= 4);
+    assert(max_gear_spike == 5);
+    assert(max_upshift_rpm_spike > 4500.0);
+    assert(max_upshift_rpm_spike > max_upshift_rpm_slow + 1200.0);
+
+    /* 3. Cruise stability & kickdown:
+     * Minor jitter (+/-7%) while cruising in Gear 5 must NOT trigger downshifts,
+     * while a true sudden spike (inst = 95%) DOES trigger a kickdown. */
+    EngineSynth kick;
+    engine_synth_init(&kick, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    for (int s = 0; s < 80; s++) {
+        double pct = 5.0 + (39.0 * (double)s / 79.0);
+        engine_synth_set_cpu_state(&kick, pct, pct);
+        engine_synth_render_f32(&kick, buf, 2048);
+        engine_synth_render_f32(&kick, buf, 2048);
+    }
+    for (int c = 0; c < 60; c++) {
+        engine_synth_render_f32(&kick, buf, 2048);
+    }
+    assert(kick.current_gear == 5);
+
+    for (int j = 0; j < 20; j++) {
+        double jitter = (j % 2 == 0) ? 49.0 : 40.0;
+        engine_synth_set_cpu_state(&kick, 44.0, jitter);
+        engine_synth_render_f32(&kick, buf, 2048);
+        engine_synth_render_f32(&kick, buf, 2048);
+        assert(kick.current_gear == 5);
+    }
+
+    engine_synth_set_cpu_state(&kick, 48.0, 95.0);
+    int downshifted = 0;
+    for (int c = 0; c < 30; c++) {
+        engine_synth_render_f32(&kick, buf, 2048);
+        if (kick.current_gear < 5) {
+            downshifted = 1;
+            break;
+        }
+    }
+    assert(downshifted == 1);
+
+    /* 4. Settling after a spike must space out upper-gear upshifts (no rapid chaining). */
+    EngineSynth settle;
+    engine_synth_init(&settle, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_set_cpu_state(&settle, 90.0, 95.0);
+    for (int c = 0; c < 40; c++) { /* ~1.85s spike acceleration */
+        engine_synth_render_f32(&settle, buf, 2048);
+    }
+    /* Now CPU settles down to 45% */
+    engine_synth_set_cpu_state(&settle, 45.0, 45.0);
+    int settle_upshifts = 0;
+    int last_g = settle.current_gear;
+    for (int c = 0; c < 25; c++) { /* ~1.16s window */
+        engine_synth_render_f32(&settle, buf, 2048);
+        if (settle.current_gear > last_g) {
+            settle_upshifts++;
+        }
+        last_g = settle.current_gear;
+    }
+    assert(settle_upshifts <= 1);
+}
+
 static void test_engine_synth_profiles(void) {
     SoundProfile prof;
     assert(sound_profile_from_str("cvt", &prof) == 0 && prof == SOUND_PROFILE_CVT);
     assert(sound_profile_from_str("Fan", &prof) == 0 && prof == SOUND_PROFILE_FAN);
+    assert(sound_profile_from_str("Geared", &prof) == 0 && prof == SOUND_PROFILE_GEARED);
     assert(sound_profile_from_str("unknown", &prof) != 0);
 
     verify_profile_synthesis(SOUND_PROFILE_CVT);
     verify_profile_synthesis(SOUND_PROFILE_FAN);
+    verify_profile_synthesis(SOUND_PROFILE_GEARED);
+    test_geared_automatic_transmission();
 }
 
 static void test_cli_parsing(void) {
@@ -141,22 +264,22 @@ static void test_cli_parsing(void) {
     char *args_default[] = {"cpu-sound"};
     assert(cli_parse_args(1, args_default, &cfg, NULL) == CLI_OK);
     assert(fabs(cfg.volume - 0.1) < 1e-9);
-    assert(fabs(cfg.interval_sec - 30.0) < 1e-9);
-    assert(cfg.profile == SOUND_PROFILE_CVT);
+    assert(fabs(cfg.interval_sec - 60.0) < 1e-9);
+    assert(cfg.profile == SOUND_PROFILE_FAN);
     assert(cfg.quiet == 0);
 
-    /* Explicit float volume, interval, and fan profile */
-    char *args_custom[] = {"cpu-sound", "--profile", "fan", "--volume", "0.85", "--interval", "5.5", "--quiet"};
+    /* Explicit float volume, interval, and geared profile */
+    char *args_custom[] = {"cpu-sound", "--profile", "geared", "--volume", "0.85", "--interval", "5.5", "--quiet"};
     assert(cli_parse_args(8, args_custom, &cfg, NULL) == CLI_OK);
-    assert(cfg.profile == SOUND_PROFILE_FAN);
+    assert(cfg.profile == SOUND_PROFILE_GEARED);
     assert(fabs(cfg.volume - 0.85) < 1e-9);
     assert(fabs(cfg.interval_sec - 5.5) < 1e-9);
     assert(cfg.quiet == 1);
 
     /* Percentage volume & short flags */
-    char *args_pct[] = {"cpu-sound", "-p", "CVT", "-v", "75%", "-i", "15"};
+    char *args_pct[] = {"cpu-sound", "-p", "Fan", "-v", "75%", "-i", "15"};
     assert(cli_parse_args(7, args_pct, &cfg, NULL) == CLI_OK);
-    assert(cfg.profile == SOUND_PROFILE_CVT);
+    assert(cfg.profile == SOUND_PROFILE_FAN);
     assert(fabs(cfg.volume - 0.75) < 1e-9);
     assert(fabs(cfg.interval_sec - 15.0) < 1e-9);
 

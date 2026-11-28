@@ -6,16 +6,29 @@
 
 typedef enum {
     SOUND_PROFILE_CVT = 0,
-    SOUND_PROFILE_FAN = 1
+    SOUND_PROFILE_FAN = 1,
+    SOUND_PROFILE_GEARED = 2
 } SoundProfile;
 
 typedef struct {
     double sample_rate;
     double volume;          /* Master gain [0.0, 1.0] */
     SoundProfile profile;   /* Active synthesis profile */
-    double target_cpu_pct;  /* Target CPU load [0.0, 100.0] */
+    double target_cpu_pct;  /* Averaged CPU load [0.0, 100.0] */
+    double inst_cpu_pct;    /* Instantaneous CPU load [0.0, 100.0] */
     double smoothed_load;   /* Smoothed normalized load [0.0, 1.0] */
     double current_rpm;     /* Current simulated RPM */
+
+    /* Automatic 5-gear transmission state (used by SOUND_PROFILE_GEARED) */
+    int current_gear;       /* Active gear [1..5] */
+    double vehicle_speed;   /* Virtual vehicle road speed [0.0, 1.0] */
+    double fast_load;       /* Fast load tracker for spike/throttle detection */
+    double slow_load;       /* Slow baseline load tracker */
+    double throttle;        /* Driver throttle demand [0.0, 1.0] */
+    double shift_timer;     /* Remaining shift blend time in seconds */
+    double shift_cooldown;  /* Minimum hold time before next gear shift (seconds) */
+    int last_shift_dir;     /* +1 upshift, -1 downshift, 0 none */
+    double shift_start_rpm; /* RPM at start of gear shift */
 
     double phase;           /* Primary oscillator phase [0, 2*PI) */
     double sub_phase;       /* Sub-harmonic / shaft phase [0, 2*PI) */
@@ -30,7 +43,7 @@ typedef struct {
     uint32_t rng_state;     /* Fast deterministic PRNG state */
 } EngineSynth;
 
-/* Parses a profile name ("cvt", "fan") into out_profile. Returns 0 on success. */
+/* Parses a profile name ("cvt", "fan", "geared") into out_profile. Returns 0 on success. */
 int sound_profile_from_str(const char *name, SoundProfile *out_profile);
 
 /* Returns the human-readable name for a SoundProfile. */
@@ -39,7 +52,10 @@ const char *sound_profile_name(SoundProfile profile);
 /* Initializes the synthesizer at the given sample rate, volume [0.0, 1.0], and profile. */
 void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, SoundProfile profile);
 
-/* Updates the target averaged CPU usage percentage [0.0, 100.0]. */
+/* Updates both averaged and instantaneous CPU usage percentages [0.0, 100.0]. */
+void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double inst_cpu_pct);
+
+/* Updates target CPU usage percentage [0.0, 100.0] (sets both avg and inst). */
 void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct);
 
 /* Updates master volume [0.0, 1.0]. */

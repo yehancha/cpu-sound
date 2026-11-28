@@ -77,19 +77,23 @@ int main(int argc, char *argv[]) {
         if (!g_running) break;
 
         if (cpu_monitor_sample(&monitor, &inst_cpu, &avg_cpu) == 0) {
-            audio_output_set_cpu(audio, avg_cpu);
+            audio_output_set_cpu_state(audio, avg_cpu, inst_cpu);
         }
 
         if (!cfg.quiet) {
             double rpm = audio_output_get_rpm(audio);
             char bar[25];
             format_bar(avg_cpu, bar, 24);
+            char gear_str[16] = "";
+            if (cfg.profile == SOUND_PROFILE_GEARED) {
+                snprintf(gear_str, sizeof(gear_str), "G%d | ", audio_output_get_gear(audio));
+            }
             if (is_tty) {
-                printf("\rCPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %5.0f RPM   ",
-                       inst_cpu, cfg.interval_sec, avg_cpu, bar, rpm);
+                printf("\rCPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s%5.0f RPM   ",
+                       inst_cpu, cfg.interval_sec, avg_cpu, bar, gear_str, rpm);
             } else {
-                printf("CPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %5.0f RPM\n",
-                       inst_cpu, cfg.interval_sec, avg_cpu, bar, rpm);
+                printf("CPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s%5.0f RPM\n",
+                       inst_cpu, cfg.interval_sec, avg_cpu, bar, gear_str, rpm);
             }
             fflush(stdout);
         }
