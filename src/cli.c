@@ -49,18 +49,104 @@ static int parse_interval_value(const char *str, double *out_val) {
     return 0;
 }
 
+static int parse_profile_spec(
+    const char *spec,
+    double default_vol,
+    AppConfig *cfg,
+    ptrdiff_t *last_pending_track,
+    FILE *err_stream
+) {
+    if (!spec || spec[0] == '\0') {
+        if (err_stream) {
+            fprintf(err_stream, "Error: empty profile specification\n");
+        }
+        return -1;
+    }
+
+    const char *cur = spec;
+    while (*cur != '\0') {
+        const char *comma = strchr(cur, ',');
+        size_t len = comma ? (size_t)(comma - cur) : strlen(cur);
+        if (len == 0 || len >= 64) {
+            if (err_stream) {
+                fprintf(err_stream, "Error: invalid profile specification '%s'\n", spec);
+            }
+            return -1;
+        }
+
+        if (cfg->num_tracks >= MAX_MIXER_TRACKS) {
+            if (err_stream) {
+                fprintf(err_stream, "Error: too many sound profiles (max %d)\n", MAX_MIXER_TRACKS);
+            }
+            return -1;
+        }
+
+        char item[64];
+        memcpy(item, cur, len);
+        item[len] = '\0';
+
+        char *sep = strchr(item, ':');
+        if (!sep) sep = strchr(item, '=');
+
+        SoundProfile prof;
+        double vol = default_vol;
+        int has_inline_vol = 0;
+
+        if (sep) {
+            *sep = '\0';
+            const char *vol_str = sep + 1;
+            if (parse_volume_value(vol_str, &vol) != 0) {
+                if (err_stream) {
+                    fprintf(err_stream,
+                            "Error: invalid volume '%s' in profile '%s' (expected 0.0-1.0 or 0%%-100%%)\n",
+                            vol_str, item);
+                }
+                return -1;
+            }
+            has_inline_vol = 1;
+        }
+
+        if (sound_profile_from_str(item, &prof) != 0) {
+            if (err_stream) {
+                fprintf(err_stream,
+                        "Error: unknown profile '%s' (expected 'cvt', 'fan', or 'geared')\n",
+                        item);
+            }
+            return -1;
+        }
+
+        size_t idx = cfg->num_tracks++;
+        cfg->tracks[idx].profile = prof;
+        cfg->tracks[idx].volume = vol;
+        *last_pending_track = has_inline_vol ? -1 : (ptrdiff_t)idx;
+
+        if (!comma) break;
+        cur = comma + 1;
+        if (*cur == '\0') {
+            if (err_stream) {
+                fprintf(err_stream, "Error: trailing comma in profile specification '%s'\n", spec);
+            }
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 void cli_print_usage(const char *prog_name, FILE *out_stream) {
     const char *name = (prog_name && prog_name[0] != '\0') ? prog_name : "cpu-sound";
     fprintf(
         out_stream,
         "Usage: %s [OPTIONS]\n"
         "\n"
-        "Plays a continuous engine or CPU fan sound modulated by averaged CPU usage.\n"
+        "Plays one or more continuous engine/fan sounds modulated by CPU usage.\n"
         "\n"
         "Options:\n"
-        "  -p, --profile <name>     Sound profile: cvt, fan, geared (default: %s)\n"
-        "  -v, --volume <level>     Output volume from 0.0 to 1.0, or 0%% to 100%%\n"
-        "                           (default: %.1f)\n"
+        "  -p, --profile <spec>     Sound profile: cvt, fan, geared (default: %s)\n"
+        "                           Repeat -p or use commas / :vol to layer sounds,\n"
+        "                           e.g. -p fan:0.1 -p geared:0.2 or -p fan -v 0.1 -p geared -v 0.2\n"
+        "  -v, --volume <level>     Volume from 0.0 to 1.0, or 0%% to 100%% (default: %.2f)\n"
+        "                           Applies to the preceding -p profile or as default\n"
         "  -i, --interval <seconds> CPU usage averaging window in seconds, (0, 3600]\n"
         "                           (default: %.1f)\n"
         "  -q, --quiet              Disable live terminal status output\n"
@@ -75,11 +161,13 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
 CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE *err_stream) {
     if (!cfg) return CLI_ERROR;
 
+    memset(cfg, 0, sizeof(*cfg));
     cfg->volume = DEFAULT_VOLUME;
     cfg->interval_sec = DEFAULT_INTERVAL_SEC;
     cfg->profile = DEFAULT_PROFILE;
-    cfg->quiet = 0;
-    cfg->show_help = 0;
+
+    double default_vol = DEFAULT_VOLUME;
+    ptrdiff_t last_pending_track = -1;
 
     static const struct option long_opts[] = {
         {"profile",  required_argument, NULL, 'p'},
@@ -98,17 +186,13 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     while ((opt = getopt_long(argc, argv, "p:v:i:qh", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'p':
-                if (sound_profile_from_str(optarg, &cfg->profile) != 0) {
-                    if (err_stream) {
-                        fprintf(err_stream,
-                                "Error: unknown profile '%s' (expected 'cvt', 'fan', or 'geared')\n",
-                                optarg);
-                    }
+                if (parse_profile_spec(optarg, default_vol, cfg, &last_pending_track, err_stream) != 0) {
                     return CLI_ERROR;
                 }
                 break;
-            case 'v':
-                if (parse_volume_value(optarg, &cfg->volume) != 0) {
+            case 'v': {
+                double vol = DEFAULT_VOLUME;
+                if (parse_volume_value(optarg, &vol) != 0) {
                     if (err_stream) {
                         fprintf(err_stream,
                                 "Error: invalid volume '%s' (expected 0.0-1.0 or 0%%-100%%)\n",
@@ -116,7 +200,14 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
                     }
                     return CLI_ERROR;
                 }
+                if (last_pending_track >= 0) {
+                    cfg->tracks[last_pending_track].volume = vol;
+                    last_pending_track = -1;
+                } else {
+                    default_vol = vol;
+                }
                 break;
+            }
             case 'i':
                 if (parse_interval_value(optarg, &cfg->interval_sec) != 0) {
                     if (err_stream) {
@@ -152,6 +243,15 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
         }
         return CLI_ERROR;
     }
+
+    if (cfg->num_tracks == 0) {
+        cfg->tracks[0].profile = DEFAULT_PROFILE;
+        cfg->tracks[0].volume = default_vol;
+        cfg->num_tracks = 1;
+    }
+
+    cfg->profile = cfg->tracks[0].profile;
+    cfg->volume = cfg->tracks[0].volume;
 
     return CLI_OK;
 }

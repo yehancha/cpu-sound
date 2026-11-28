@@ -264,10 +264,46 @@ static void test_cli_parsing(void) {
     /* Default values when no arguments passed */
     char *args_default[] = {"cpu-sound"};
     assert(cli_parse_args(1, args_default, &cfg, NULL) == CLI_OK);
-    assert(fabs(cfg.volume - 0.1) < 1e-9);
+    assert(cfg.num_tracks == 1);
+    assert(fabs(cfg.tracks[0].volume - 0.05) < 1e-9);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN);
+    assert(fabs(cfg.volume - 0.05) < 1e-9);
     assert(fabs(cfg.interval_sec - 10.0) < 1e-9);
     assert(cfg.profile == SOUND_PROFILE_FAN);
     assert(cfg.quiet == 0);
+
+    /* Multiple profiles via paired -p / -v flags */
+    char *args_paired[] = {"cpu-sound", "-p", "fan", "-v", "0.15", "-p", "geared", "-v", "0.35"};
+    assert(cli_parse_args(9, args_paired, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[0].volume - 0.15) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[1].volume - 0.35) < 1e-9);
+
+    /* Multiple profiles via inline :vol and comma-separated =pct */
+    char *args_inline[] = {"cpu-sound", "-p", "fan:0.1,geared=25%,cvt:0.05", "-i", "12"};
+    assert(cli_parse_args(5, args_inline, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 3);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[0].volume - 0.1) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[1].volume - 0.25) < 1e-9);
+    assert(cfg.tracks[2].profile == SOUND_PROFILE_CVT && fabs(cfg.tracks[2].volume - 0.05) < 1e-9);
+    assert(fabs(cfg.interval_sec - 12.0) < 1e-9);
+
+    /* Global -v before -p applies to profiles without explicit volume */
+    char *args_global_v[] = {"cpu-sound", "-v", "0.4", "-p", "fan", "-p", "cvt:0.2"};
+    assert(cli_parse_args(7, args_global_v, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_CVT && fabs(cfg.tracks[1].volume - 0.2) < 1e-9);
+
+    /* Invalid inline / trailing comma / too many tracks */
+    char *args_bad_inline[] = {"cpu-sound", "-p", "fan:1.5"};
+    assert(cli_parse_args(3, args_bad_inline, &cfg, NULL) == CLI_ERROR);
+
+    char *args_bad_comma[] = {"cpu-sound", "-p", "fan,"};
+    assert(cli_parse_args(3, args_bad_comma, &cfg, NULL) == CLI_ERROR);
+
+    char *args_too_many[] = {"cpu-sound", "-p", "fan,cvt,geared,fan,cvt,geared,fan,cvt,geared"};
+    assert(cli_parse_args(3, args_too_many, &cfg, NULL) == CLI_ERROR);
 
     /* Explicit float volume, interval, and geared profile */
     char *args_custom[] = {"cpu-sound", "--profile", "geared", "--volume", "0.85", "--interval", "5.5", "--quiet"};
@@ -382,11 +418,75 @@ static void test_thermal_monitor_and_beep(void) {
     assert(rms_after < rms_beep * 0.5);
 }
 
+static void test_multi_profile_mixer(void) {
+    SoundTrackConfig tracks[2] = {
+        { SOUND_PROFILE_FAN, 0.1 },
+        { SOUND_PROFILE_GEARED, 0.25 }
+    };
+    EngineMixer mixer;
+    assert(engine_mixer_init(&mixer, 44100.0, tracks, 2) == 0);
+    assert(mixer.num_tracks == 2);
+    assert(fabs(mixer.max_volume - 0.25) < 1e-9);
+
+    engine_mixer_set_cpu_state(&mixer, 45.0, 45.0);
+    float mix_buf[8820];
+    engine_mixer_render_f32(&mixer, mix_buf, 8820);
+
+    double rms_mix = 0.0;
+    for (size_t i = 0; i < 8820; i++) {
+        assert(isfinite(mix_buf[i]) && fabs(mix_buf[i]) <= 1.0f);
+        rms_mix += (double)mix_buf[i] * (double)mix_buf[i];
+    }
+    rms_mix = sqrt(rms_mix / 8820.0);
+    assert(rms_mix > 0.01);
+
+    /* Adding a second audible profile increases energy compared to first profile alone */
+    EngineMixer solo;
+    assert(engine_mixer_init(&solo, 44100.0, tracks, 1) == 0);
+    engine_mixer_set_cpu_state(&solo, 45.0, 45.0);
+    float solo_buf[8820];
+    engine_mixer_render_f32(&solo, solo_buf, 8820);
+    double rms_solo = 0.0;
+    for (size_t i = 0; i < 8820; i++) {
+        rms_solo += (double)solo_buf[i] * (double)solo_buf[i];
+    }
+    rms_solo = sqrt(rms_solo / 8820.0);
+    assert(rms_mix > rms_solo);
+
+    /* Single shared beep triggers cleanly over the multi-track mix */
+    engine_mixer_trigger_beep(&mixer);
+    float beep_mix[8820];
+    engine_mixer_render_f32(&mixer, beep_mix, 8820);
+    double rms_beep_mix = 0.0;
+    for (size_t i = 0; i < 8820; i++) {
+        assert(isfinite(beep_mix[i]) && fabs(beep_mix[i]) <= 1.0f);
+        rms_beep_mix += (double)beep_mix[i] * (double)beep_mix[i];
+    }
+    rms_beep_mix = sqrt(rms_beep_mix / 8820.0);
+    assert(rms_beep_mix > rms_mix * 1.5);
+
+    /* All tracks muted (0.0) stays silent even with beep */
+    SoundTrackConfig muted_tracks[2] = {
+        { SOUND_PROFILE_FAN, 0.0 },
+        { SOUND_PROFILE_CVT, 0.0 }
+    };
+    EngineMixer muted_mixer;
+    assert(engine_mixer_init(&muted_mixer, 44100.0, muted_tracks, 2) == 0);
+    engine_mixer_set_cpu_state(&muted_mixer, 60.0, 60.0);
+    engine_mixer_trigger_beep(&muted_mixer);
+    float zbuf[4410];
+    engine_mixer_render_f32(&muted_mixer, zbuf, 4410);
+    for (size_t i = 0; i < 4410; i++) {
+        assert(zbuf[i] == 0.0f);
+    }
+}
+
 int main(void) {
     test_cpu_monitor_sliding_window();
     test_engine_synth_profiles();
     test_cli_parsing();
     test_thermal_monitor_and_beep();
+    test_multi_profile_mixer();
     printf("All tests passed!\n");
     return 0;
 }

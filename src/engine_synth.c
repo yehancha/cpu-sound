@@ -143,6 +143,38 @@ void engine_synth_trigger_beep(EngineSynth *synth) {
     synth->beep_phase = 0.0;
 }
 
+static double render_beep_sample(
+    double sr,
+    double master_volume,
+    double *remaining_sec,
+    double total_sec,
+    double *beep_phase
+) {
+    if (*remaining_sec <= 0.0) return 0.0;
+    if (master_volume <= 0.0) {
+        *remaining_sec = 0.0;
+        return 0.0;
+    }
+
+    const double two_pi = 2.0 * M_PI;
+    const double dt = 1.0 / sr;
+    const double beep_hz = 988.0; /* B5 warning tone */
+    const double fade_sec = 0.012;
+    double elapsed = total_sec - *remaining_sec;
+    double env = 1.0;
+    if (elapsed < fade_sec) {
+        env = 0.5 - 0.5 * cos(M_PI * (elapsed / fade_sec));
+    } else if (*remaining_sec < fade_sec) {
+        env = 0.5 - 0.5 * cos(M_PI * (*remaining_sec / fade_sec));
+    }
+    *beep_phase = wrap_phase(*beep_phase + two_pi * beep_hz / sr);
+    double beep_gain = clamp_d(master_volume * 2.0, 0.25, 0.85);
+    double out = sin(*beep_phase) * env * beep_gain;
+    *remaining_sec -= dt;
+    if (*remaining_sec < 0.0) *remaining_sec = 0.0;
+    return out;
+}
+
 void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double inst_cpu_pct) {
     if (!synth) return;
     synth->target_cpu_pct = clamp_d(avg_cpu_pct, 0.0, 100.0);
@@ -423,27 +455,13 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
         synth->dc_prev_out = dc_out;
 
         double sample = tanh(dc_out) * synth->volume;
-
-        if (synth->beep_remaining_sec > 0.0 && synth->volume > 0.0) {
-            const double dt = 1.0 / sr;
-            const double beep_hz = 988.0; /* B5 warning tone */
-            const double fade_sec = 0.012;
-            double elapsed = synth->beep_total_sec - synth->beep_remaining_sec;
-            double env = 1.0;
-            if (elapsed < fade_sec) {
-                env = 0.5 - 0.5 * cos(M_PI * (elapsed / fade_sec));
-            } else if (synth->beep_remaining_sec < fade_sec) {
-                env = 0.5 - 0.5 * cos(M_PI * (synth->beep_remaining_sec / fade_sec));
-            }
-            synth->beep_phase = wrap_phase(synth->beep_phase + two_pi * beep_hz / sr);
-            double beep_gain = clamp_d(synth->volume * 2.0, 0.25, 0.85);
-            sample += sin(synth->beep_phase) * env * beep_gain;
-            synth->beep_remaining_sec -= dt;
-            if (synth->beep_remaining_sec < 0.0) synth->beep_remaining_sec = 0.0;
-        } else if (synth->beep_remaining_sec > 0.0) {
-            synth->beep_remaining_sec = 0.0;
-        }
-
+        sample += render_beep_sample(
+            sr,
+            synth->volume,
+            &synth->beep_remaining_sec,
+            synth->beep_total_sec,
+            &synth->beep_phase
+        );
         out_mono[i] = (float)clamp_d(sample, -1.0, 1.0);
     }
 }
@@ -458,6 +476,102 @@ void engine_synth_render_i16(EngineSynth *synth, int16_t *out_pcm, size_t num_fr
         if (chunk > 512) chunk = 512;
 
         engine_synth_render_f32(synth, stack_buf, chunk);
+        for (size_t i = 0; i < chunk; i++) {
+            double scaled = (double)stack_buf[i] * 32767.0;
+            if (scaled > 32767.0) scaled = 32767.0;
+            if (scaled < -32767.0) scaled = -32767.0;
+            out_pcm[offset + i] = (int16_t)llround(scaled);
+        }
+        offset += chunk;
+    }
+}
+
+int engine_mixer_init(EngineMixer *mixer, double sample_rate,
+                      const SoundTrackConfig *tracks, size_t num_tracks) {
+    if (!mixer || !tracks || num_tracks == 0 || num_tracks > MAX_MIXER_TRACKS) {
+        return -1;
+    }
+
+    double sr = (sample_rate > 0.0) ? sample_rate : 44100.0;
+    mixer->sample_rate = sr;
+    mixer->num_tracks = num_tracks;
+    mixer->max_volume = 0.0;
+    mixer->beep_remaining_sec = 0.0;
+    mixer->beep_total_sec = 0.0;
+    mixer->beep_phase = 0.0;
+
+    for (size_t i = 0; i < num_tracks; i++) {
+        double vol = clamp_d(tracks[i].volume, 0.0, 1.0);
+        engine_synth_init(&mixer->tracks[i], sr, vol, tracks[i].profile);
+        if (vol > mixer->max_volume) {
+            mixer->max_volume = vol;
+        }
+    }
+    return 0;
+}
+
+void engine_mixer_set_cpu_state(EngineMixer *mixer, double avg_cpu_pct, double inst_cpu_pct) {
+    if (!mixer) return;
+    for (size_t i = 0; i < mixer->num_tracks; i++) {
+        engine_synth_set_cpu_state(&mixer->tracks[i], avg_cpu_pct, inst_cpu_pct);
+    }
+}
+
+void engine_mixer_trigger_beep(EngineMixer *mixer) {
+    if (!mixer) return;
+    mixer->beep_total_sec = 0.20;
+    mixer->beep_remaining_sec = 0.20;
+    mixer->beep_phase = 0.0;
+}
+
+void engine_mixer_render_f32(EngineMixer *mixer, float *out_mono, size_t num_frames) {
+    if (!mixer || !out_mono) return;
+
+    float track_buf[512];
+    double mix_buf[512];
+    size_t offset = 0;
+
+    while (offset < num_frames) {
+        size_t chunk = num_frames - offset;
+        if (chunk > 512) chunk = 512;
+
+        for (size_t i = 0; i < chunk; i++) {
+            mix_buf[i] = 0.0;
+        }
+
+        for (size_t t = 0; t < mixer->num_tracks; t++) {
+            engine_synth_render_f32(&mixer->tracks[t], track_buf, chunk);
+            for (size_t i = 0; i < chunk; i++) {
+                mix_buf[i] += (double)track_buf[i];
+            }
+        }
+
+        for (size_t i = 0; i < chunk; i++) {
+            double s = tanh(mix_buf[i]);
+            s += render_beep_sample(
+                mixer->sample_rate,
+                mixer->max_volume,
+                &mixer->beep_remaining_sec,
+                mixer->beep_total_sec,
+                &mixer->beep_phase
+            );
+            out_mono[offset + i] = (float)clamp_d(s, -1.0, 1.0);
+        }
+
+        offset += chunk;
+    }
+}
+
+void engine_mixer_render_i16(EngineMixer *mixer, int16_t *out_pcm, size_t num_frames) {
+    if (!mixer || !out_pcm) return;
+
+    float stack_buf[512];
+    size_t offset = 0;
+    while (offset < num_frames) {
+        size_t chunk = num_frames - offset;
+        if (chunk > 512) chunk = 512;
+
+        engine_mixer_render_f32(mixer, stack_buf, chunk);
         for (size_t i = 0; i < chunk; i++) {
             double scaled = (double)stack_buf[i] * 32767.0;
             if (scaled > 32767.0) scaled = 32767.0;

@@ -11,11 +11,11 @@
 struct AudioOutput {
     AudioQueueRef queue;
     AudioQueueBufferRef buffers[AUDIO_NUM_BUFFERS];
-    EngineSynth synth;
+    EngineMixer mixer;
     _Atomic double target_cpu_pct;
     _Atomic double inst_cpu_pct;
-    _Atomic double current_rpm;
-    _Atomic int current_gear;
+    _Atomic double track_rpms[MAX_MIXER_TRACKS];
+    _Atomic int track_gears[MAX_MIXER_TRACKS];
     _Atomic unsigned int beep_seq;
     unsigned int last_beep_seq;
     _Atomic int stopping;
@@ -31,34 +31,46 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
 
     double avg_cpu = atomic_load_explicit(&out->target_cpu_pct, memory_order_relaxed);
     double inst_cpu = atomic_load_explicit(&out->inst_cpu_pct, memory_order_relaxed);
-    engine_synth_set_cpu_state(&out->synth, avg_cpu, inst_cpu);
+    engine_mixer_set_cpu_state(&out->mixer, avg_cpu, inst_cpu);
 
     unsigned int seq = atomic_load_explicit(&out->beep_seq, memory_order_relaxed);
     if (seq != out->last_beep_seq) {
         out->last_beep_seq = seq;
-        engine_synth_trigger_beep(&out->synth);
+        engine_mixer_trigger_beep(&out->mixer);
     }
 
     int16_t *pcm = (int16_t *)buf->mAudioData;
-    engine_synth_render_i16(&out->synth, pcm, AUDIO_BUFFER_FRAMES);
+    engine_mixer_render_i16(&out->mixer, pcm, AUDIO_BUFFER_FRAMES);
     buf->mAudioDataByteSize = AUDIO_BUFFER_FRAMES * sizeof(int16_t);
 
-    atomic_store_explicit(&out->current_rpm, out->synth.current_rpm, memory_order_relaxed);
-    atomic_store_explicit(&out->current_gear, out->synth.current_gear, memory_order_relaxed);
+    for (size_t i = 0; i < out->mixer.num_tracks; i++) {
+        atomic_store_explicit(&out->track_rpms[i], out->mixer.tracks[i].current_rpm, memory_order_relaxed);
+        atomic_store_explicit(&out->track_gears[i], out->mixer.tracks[i].current_gear, memory_order_relaxed);
+    }
 
     AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
 }
 
-AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile profile) {
+AudioOutput *audio_output_start_tracks(double sample_rate,
+                                       const SoundTrackConfig *tracks,
+                                       size_t num_tracks) {
     AudioOutput *out = calloc(1, sizeof(AudioOutput));
     if (!out) return NULL;
 
     double sr = (sample_rate > 0.0) ? sample_rate : 44100.0;
-    engine_synth_init(&out->synth, sr, volume, profile);
+    if (engine_mixer_init(&out->mixer, sr, tracks, num_tracks) != 0) {
+        free(out);
+        return NULL;
+    }
+
     atomic_init(&out->target_cpu_pct, 0.0);
     atomic_init(&out->inst_cpu_pct, 0.0);
-    atomic_init(&out->current_rpm, out->synth.current_rpm);
-    atomic_init(&out->current_gear, out->synth.current_gear);
+    for (size_t i = 0; i < MAX_MIXER_TRACKS; i++) {
+        double rpm = (i < out->mixer.num_tracks) ? out->mixer.tracks[i].current_rpm : 0.0;
+        int gear = (i < out->mixer.num_tracks) ? out->mixer.tracks[i].current_gear : 1;
+        atomic_init(&out->track_rpms[i], rpm);
+        atomic_init(&out->track_gears[i], gear);
+    }
     atomic_init(&out->beep_seq, 0);
     out->last_beep_seq = 0;
     atomic_init(&out->stopping, 0);
@@ -108,6 +120,11 @@ AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile 
     return out;
 }
 
+AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile profile) {
+    SoundTrackConfig track = { profile, volume };
+    return audio_output_start_tracks(sample_rate, &track, 1);
+}
+
 void audio_output_set_cpu_state(AudioOutput *out, double avg_cpu_pct, double inst_cpu_pct) {
     if (!out) return;
     atomic_store_explicit(&out->target_cpu_pct, avg_cpu_pct, memory_order_relaxed);
@@ -118,14 +135,22 @@ void audio_output_set_cpu(AudioOutput *out, double cpu_pct) {
     audio_output_set_cpu_state(out, cpu_pct, cpu_pct);
 }
 
+double audio_output_get_track_rpm(AudioOutput *out, size_t track_idx) {
+    if (!out || track_idx >= out->mixer.num_tracks) return 0.0;
+    return atomic_load_explicit(&out->track_rpms[track_idx], memory_order_relaxed);
+}
+
+int audio_output_get_track_gear(AudioOutput *out, size_t track_idx) {
+    if (!out || track_idx >= out->mixer.num_tracks) return 1;
+    return atomic_load_explicit(&out->track_gears[track_idx], memory_order_relaxed);
+}
+
 double audio_output_get_rpm(AudioOutput *out) {
-    if (!out) return 0.0;
-    return atomic_load_explicit(&out->current_rpm, memory_order_relaxed);
+    return audio_output_get_track_rpm(out, 0);
 }
 
 int audio_output_get_gear(AudioOutput *out) {
-    if (!out) return 1;
-    return atomic_load_explicit(&out->current_gear, memory_order_relaxed);
+    return audio_output_get_track_gear(out, 0);
 }
 
 void audio_output_trigger_beep(AudioOutput *out) {

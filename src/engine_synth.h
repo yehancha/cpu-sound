@@ -4,11 +4,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define MAX_MIXER_TRACKS 8
+
 typedef enum {
     SOUND_PROFILE_CVT = 0,
     SOUND_PROFILE_FAN = 1,
     SOUND_PROFILE_GEARED = 2
 } SoundProfile;
+
+typedef struct {
+    SoundProfile profile;
+    double volume;
+} SoundTrackConfig;
 
 typedef struct {
     double sample_rate;
@@ -77,5 +84,31 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
 
 /* Renders num_frames signed 16-bit PCM mono samples into out_pcm. */
 void engine_synth_render_i16(EngineSynth *synth, int16_t *out_pcm, size_t num_frames);
+
+typedef struct {
+    EngineSynth tracks[MAX_MIXER_TRACKS];
+    size_t num_tracks;
+    double sample_rate;
+    double max_volume;
+    double beep_remaining_sec;
+    double beep_total_sec;
+    double beep_phase;
+} EngineMixer;
+
+/* Initializes a multi-track mixer for 1..MAX_MIXER_TRACKS profiles with separate volumes. */
+int engine_mixer_init(EngineMixer *mixer, double sample_rate,
+                      const SoundTrackConfig *tracks, size_t num_tracks);
+
+/* Updates averaged and instantaneous CPU usage across all mixer tracks. */
+void engine_mixer_set_cpu_state(EngineMixer *mixer, double avg_cpu_pct, double inst_cpu_pct);
+
+/* Triggers a single thermal alarm beep mixed over all active tracks. */
+void engine_mixer_trigger_beep(EngineMixer *mixer);
+
+/* Renders num_frames mixed mono float samples in [-1.0, 1.0]. */
+void engine_mixer_render_f32(EngineMixer *mixer, float *out_mono, size_t num_frames);
+
+/* Renders num_frames mixed 16-bit PCM mono samples. */
+void engine_mixer_render_i16(EngineMixer *mixer, int16_t *out_pcm, size_t num_frames);
 
 #endif /* ENGINE_SYNTH_H */

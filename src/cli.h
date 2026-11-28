@@ -3,16 +3,19 @@
 
 #include "engine_synth.h"
 
+#include <stddef.h>
 #include <stdio.h>
 
-#define DEFAULT_VOLUME 0.1
+#define DEFAULT_VOLUME 0.05
 #define DEFAULT_INTERVAL_SEC 10.0
 #define DEFAULT_PROFILE SOUND_PROFILE_FAN
 
 typedef struct {
-    double volume;
+    SoundTrackConfig tracks[MAX_MIXER_TRACKS];
+    size_t num_tracks;
+    double volume;         /* Convenience copy of tracks[0].volume */
     double interval_sec;
-    SoundProfile profile;
+    SoundProfile profile;  /* Convenience copy of tracks[0].profile */
     int quiet;
     int show_help;
 } AppConfig;
