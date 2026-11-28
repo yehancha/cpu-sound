@@ -28,7 +28,7 @@ xcode-select --install
 ## Build & Run
 
 ```sh
-git clone <your-repo-url>
+git clone https://github.com/yehancha/cpu-sound.git
 cd cpu-sound
 make
 ./cpu-sound
