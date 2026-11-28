@@ -131,6 +131,16 @@ void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, So
     synth->dc_prev_in = 0.0;
     synth->dc_prev_out = 0.0;
     synth->rng_state = 0x12345678u;
+    synth->beep_remaining_sec = 0.0;
+    synth->beep_total_sec = 0.0;
+    synth->beep_phase = 0.0;
+}
+
+void engine_synth_trigger_beep(EngineSynth *synth) {
+    if (!synth) return;
+    synth->beep_total_sec = 0.20;
+    synth->beep_remaining_sec = 0.20;
+    synth->beep_phase = 0.0;
 }
 
 void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double inst_cpu_pct) {
@@ -413,6 +423,27 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
         synth->dc_prev_out = dc_out;
 
         double sample = tanh(dc_out) * synth->volume;
+
+        if (synth->beep_remaining_sec > 0.0 && synth->volume > 0.0) {
+            const double dt = 1.0 / sr;
+            const double beep_hz = 988.0; /* B5 warning tone */
+            const double fade_sec = 0.012;
+            double elapsed = synth->beep_total_sec - synth->beep_remaining_sec;
+            double env = 1.0;
+            if (elapsed < fade_sec) {
+                env = 0.5 - 0.5 * cos(M_PI * (elapsed / fade_sec));
+            } else if (synth->beep_remaining_sec < fade_sec) {
+                env = 0.5 - 0.5 * cos(M_PI * (synth->beep_remaining_sec / fade_sec));
+            }
+            synth->beep_phase = wrap_phase(synth->beep_phase + two_pi * beep_hz / sr);
+            double beep_gain = clamp_d(synth->volume * 2.0, 0.25, 0.85);
+            sample += sin(synth->beep_phase) * env * beep_gain;
+            synth->beep_remaining_sec -= dt;
+            if (synth->beep_remaining_sec < 0.0) synth->beep_remaining_sec = 0.0;
+        } else if (synth->beep_remaining_sec > 0.0) {
+            synth->beep_remaining_sec = 0.0;
+        }
+
         out_mono[i] = (float)clamp_d(sample, -1.0, 1.0);
     }
 }

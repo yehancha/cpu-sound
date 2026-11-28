@@ -41,6 +41,11 @@ typedef struct {
     double dc_prev_in;      /* DC-blocker previous input */
     double dc_prev_out;     /* DC-blocker previous output */
     uint32_t rng_state;     /* Fast deterministic PRNG state */
+
+    /* Thermal alarm beep overlay state */
+    double beep_remaining_sec;
+    double beep_total_sec;
+    double beep_phase;
 } EngineSynth;
 
 /* Parses a profile name ("cvt", "fan", "geared") into out_profile. Returns 0 on success. */
@@ -60,6 +65,9 @@ void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct);
 
 /* Updates master volume [0.0, 1.0]. */
 void engine_synth_set_volume(EngineSynth *synth, double volume);
+
+/* Triggers a short thermal alarm beep overlaid onto the audio stream. */
+void engine_synth_trigger_beep(EngineSynth *synth);
 
 /* Maps normalized load [0.0, 1.0] to continuous RPM for the given profile. */
 double engine_synth_load_to_rpm(SoundProfile profile, double load);

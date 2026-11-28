@@ -1,6 +1,7 @@
 #include "cli.h"
 #include "cpu_monitor.h"
 #include "engine_synth.h"
+#include "thermal_monitor.h"
 
 #include <assert.h>
 #include <math.h>
@@ -305,10 +306,87 @@ static void test_cli_parsing(void) {
     assert(cli_parse_args(2, args_pos, &cfg, NULL) == CLI_ERROR);
 }
 
+static void test_thermal_monitor_and_beep(void) {
+    ThermalMonitor tm;
+    assert(thermal_monitor_init(&tm, 10.0) == 0);
+
+    ThermalLevel live = thermal_monitor_read(&tm);
+    assert(live >= THERMAL_NOMINAL && live <= THERMAL_ELEVATED);
+    assert(thermal_level_is_normal(THERMAL_NOMINAL) == 1);
+    assert(thermal_level_is_normal(THERMAL_MODERATE) == 0);
+
+    /* Normal thermal pressure never triggers beep alarm */
+    for (int i = 0; i < 150; i++) {
+        assert(thermal_monitor_tick(&tm, THERMAL_NOMINAL, 0.1) == 0);
+    }
+
+    /* Non-normal triggers immediately once, then waits full 10s */
+    assert(thermal_monitor_tick(&tm, THERMAL_MODERATE, 0.1) == 1);
+    for (int i = 0; i < 99; i++) {
+        assert(thermal_monitor_tick(&tm, THERMAL_HEAVY, 0.1) == 0);
+    }
+    /* At t = 10.0s, triggers again */
+    assert(thermal_monitor_tick(&tm, THERMAL_HEAVY, 0.1) == 1);
+
+    /* Brief dip back to Nominal inside the 10s window does not bypass cooldown */
+    for (int i = 0; i < 50; i++) {
+        assert(thermal_monitor_tick(&tm, THERMAL_NOMINAL, 0.1) == 0);
+    }
+    assert(thermal_monitor_tick(&tm, THERMAL_MODERATE, 0.1) == 0);
+    for (int i = 0; i < 48; i++) {
+        assert(thermal_monitor_tick(&tm, THERMAL_MODERATE, 0.1) == 0);
+    }
+    assert(thermal_monitor_tick(&tm, THERMAL_MODERATE, 0.1) == 1);
+
+    thermal_monitor_destroy(&tm);
+
+    /* Beep overlay respects silence at volume 0.0 and injects 200ms tone at volume > 0 */
+    EngineSynth muted;
+    engine_synth_init(&muted, 44100.0, 0.0, SOUND_PROFILE_FAN);
+    engine_synth_trigger_beep(&muted);
+    float mbuf[4410];
+    engine_synth_render_f32(&muted, mbuf, 4410);
+    for (size_t i = 0; i < 4410; i++) {
+        assert(mbuf[i] == 0.0f);
+    }
+
+    EngineSynth active;
+    engine_synth_init(&active, 44100.0, 0.1, SOUND_PROFILE_FAN);
+    float base[8820];
+    engine_synth_render_f32(&active, base, 8820);
+    double rms_base = 0.0;
+    for (size_t i = 0; i < 8820; i++) {
+        rms_base += (double)base[i] * (double)base[i];
+    }
+    rms_base = sqrt(rms_base / 8820.0);
+
+    engine_synth_trigger_beep(&active);
+    float beep[8820];
+    engine_synth_render_f32(&active, beep, 8820);
+    double rms_beep = 0.0;
+    for (size_t i = 0; i < 8820; i++) {
+        assert(isfinite(beep[i]) && fabs(beep[i]) <= 1.0f);
+        rms_beep += (double)beep[i] * (double)beep[i];
+    }
+    rms_beep = sqrt(rms_beep / 8820.0);
+    assert(rms_beep > rms_base * 2.0);
+
+    /* After 200ms beep finishes, next chunk returns to normal fan level */
+    float after[8820];
+    engine_synth_render_f32(&active, after, 8820);
+    double rms_after = 0.0;
+    for (size_t i = 0; i < 8820; i++) {
+        rms_after += (double)after[i] * (double)after[i];
+    }
+    rms_after = sqrt(rms_after / 8820.0);
+    assert(rms_after < rms_beep * 0.5);
+}
+
 int main(void) {
     test_cpu_monitor_sliding_window();
     test_engine_synth_profiles();
     test_cli_parsing();
+    test_thermal_monitor_and_beep();
     printf("All tests passed!\n");
     return 0;
 }

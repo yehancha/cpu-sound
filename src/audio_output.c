@@ -16,6 +16,8 @@ struct AudioOutput {
     _Atomic double inst_cpu_pct;
     _Atomic double current_rpm;
     _Atomic int current_gear;
+    _Atomic unsigned int beep_seq;
+    unsigned int last_beep_seq;
     _Atomic int stopping;
 };
 
@@ -30,6 +32,12 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
     double avg_cpu = atomic_load_explicit(&out->target_cpu_pct, memory_order_relaxed);
     double inst_cpu = atomic_load_explicit(&out->inst_cpu_pct, memory_order_relaxed);
     engine_synth_set_cpu_state(&out->synth, avg_cpu, inst_cpu);
+
+    unsigned int seq = atomic_load_explicit(&out->beep_seq, memory_order_relaxed);
+    if (seq != out->last_beep_seq) {
+        out->last_beep_seq = seq;
+        engine_synth_trigger_beep(&out->synth);
+    }
 
     int16_t *pcm = (int16_t *)buf->mAudioData;
     engine_synth_render_i16(&out->synth, pcm, AUDIO_BUFFER_FRAMES);
@@ -51,6 +59,8 @@ AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile 
     atomic_init(&out->inst_cpu_pct, 0.0);
     atomic_init(&out->current_rpm, out->synth.current_rpm);
     atomic_init(&out->current_gear, out->synth.current_gear);
+    atomic_init(&out->beep_seq, 0);
+    out->last_beep_seq = 0;
     atomic_init(&out->stopping, 0);
 
     AudioStreamBasicDescription fmt = {0};
@@ -116,6 +126,11 @@ double audio_output_get_rpm(AudioOutput *out) {
 int audio_output_get_gear(AudioOutput *out) {
     if (!out) return 1;
     return atomic_load_explicit(&out->current_gear, memory_order_relaxed);
+}
+
+void audio_output_trigger_beep(AudioOutput *out) {
+    if (!out) return;
+    atomic_fetch_add_explicit(&out->beep_seq, 1, memory_order_relaxed);
 }
 
 void audio_output_stop(AudioOutput *out) {

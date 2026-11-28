@@ -9,6 +9,7 @@ A lightweight macOS terminal app that synthesizes a continuous engine, CPU fan, 
   - `cvt`: Continuous CVT-style combustion engine purr sweeping 800–6500 RPM with no gear shifts.
   - `geared`: 5-speed automatic transmission vehicle (`G1`–`G5`). Slow CPU increases trigger relaxed, early upshifts, while sudden CPU spikes trigger kickdown downshifts and high-RPM shifts.
 - **Sliding-window CPU averaging**: Samples host CPU load via macOS Mach APIs and averages it over a configurable time window (default: **60 seconds**).
+- **Thermal pressure alarm**: Monitors macOS thermal pressure (`com.apple.system.thermalpressurelevel`) and plays a warning beep once every 10 seconds whenever thermal pressure is above `Nominal`.
 - **Configurable CLI parameters**: Pass profile, volume (default: **0.1**), and averaging interval via flags, or run with defaults.
 - **Zero external dependencies**: Built with standard C11 and macOS `AudioToolbox`.
 

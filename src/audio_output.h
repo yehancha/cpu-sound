@@ -22,6 +22,9 @@ double audio_output_get_rpm(AudioOutput *out);
 /* Returns the active gear [1..5] (used by the geared profile). */
 int audio_output_get_gear(AudioOutput *out);
 
+/* Triggers a short thermal alarm beep on the running audio stream. */
+void audio_output_trigger_beep(AudioOutput *out);
+
 /* Smoothly stops and frees the AudioOutput instance. */
 void audio_output_stop(AudioOutput *out);
 

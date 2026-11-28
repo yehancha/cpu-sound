@@ -1,6 +1,7 @@
 #include "audio_output.h"
 #include "cli.h"
 #include "cpu_monitor.h"
+#include "thermal_monitor.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -52,9 +53,13 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    ThermalMonitor thermal;
+    thermal_monitor_init(&thermal, THERMAL_ALARM_INTERVAL_SEC);
+
     AudioOutput *audio = audio_output_start(SAMPLE_RATE_HZ, cfg.volume, cfg.profile);
     if (!audio) {
         fprintf(stderr, "Error: failed to start macOS audio output\n");
+        thermal_monitor_destroy(&thermal);
         cpu_monitor_destroy(&monitor);
         return 1;
     }
@@ -80,6 +85,11 @@ int main(int argc, char *argv[]) {
             audio_output_set_cpu_state(audio, avg_cpu, inst_cpu);
         }
 
+        ThermalLevel therm = thermal_monitor_read(&thermal);
+        if (thermal_monitor_tick(&thermal, therm, (double)POLL_INTERVAL_MS / 1000.0)) {
+            audio_output_trigger_beep(audio);
+        }
+
         if (!cfg.quiet) {
             double rpm = audio_output_get_rpm(audio);
             char bar[25];
@@ -88,12 +98,14 @@ int main(int argc, char *argv[]) {
             if (cfg.profile == SOUND_PROFILE_GEARED) {
                 snprintf(gear_str, sizeof(gear_str), "G%d | ", audio_output_get_gear(audio));
             }
+            const char *therm_str = thermal_level_name(therm);
+            const char *alarm_tag = thermal_level_is_normal(therm) ? "" : " [ALARM]";
             if (is_tty) {
-                printf("\rCPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s%5.0f RPM   ",
-                       inst_cpu, cfg.interval_sec, avg_cpu, bar, gear_str, rpm);
+                printf("\rCPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s%5.0f RPM | Therm: %s%s   ",
+                       inst_cpu, cfg.interval_sec, avg_cpu, bar, gear_str, rpm, therm_str, alarm_tag);
             } else {
-                printf("CPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s%5.0f RPM\n",
-                       inst_cpu, cfg.interval_sec, avg_cpu, bar, gear_str, rpm);
+                printf("CPU: %5.1f%% | Avg(%4.1fs): %5.1f%% | [%s] | %s%5.0f RPM | Therm: %s%s\n",
+                       inst_cpu, cfg.interval_sec, avg_cpu, bar, gear_str, rpm, therm_str, alarm_tag);
             }
             fflush(stdout);
         }
@@ -104,6 +116,7 @@ int main(int argc, char *argv[]) {
     }
 
     audio_output_stop(audio);
+    thermal_monitor_destroy(&thermal);
     cpu_monitor_destroy(&monitor);
     return 0;
 }
