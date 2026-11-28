@@ -6,16 +6,17 @@ TARGET  := cpu-sound
 TEST_BIN := build/test_cpu_sound
 
 SRCS := src/main.c src/cli.c src/cpu_monitor.c src/engine_synth.c src/audio_output.c src/thermal_monitor.c
+HDRS := src/cli.h src/cpu_monitor.h src/engine_synth.h src/audio_output.h src/thermal_monitor.h
 TEST_SRCS := tests/test_cpu_sound.c src/cli.c src/cpu_monitor.c src/engine_synth.c src/thermal_monitor.c
 
 .PHONY: all test clean run
 
 all: $(TARGET)
 
-$(TARGET): $(SRCS)
+$(TARGET): $(SRCS) $(HDRS)
 	$(CC) $(CFLAGS) $(SRCS) -o $(TARGET) $(LDFLAGS)
 
-$(TEST_BIN): $(TEST_SRCS)
+$(TEST_BIN): $(TEST_SRCS) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(TEST_SRCS) -o $(TEST_BIN) -lm
 
