@@ -1,10 +1,27 @@
 #include "cli.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <getopt.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+static int str_eq_ci(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+typedef struct {
+    size_t start_idx;
+    size_t count;
+    double scales[2];
+} PendingTrackGroup;
 
 static int parse_volume_value(const char *str, double *out_val) {
     if (!str || str[0] == '\0') return -1;
@@ -53,7 +70,7 @@ static int parse_profile_spec(
     const char *spec,
     double default_vol,
     AppConfig *cfg,
-    ptrdiff_t *last_pending_track,
+    PendingTrackGroup *pending,
     FILE *err_stream
 ) {
     if (!spec || spec[0] == '\0') {
@@ -74,13 +91,6 @@ static int parse_profile_spec(
             return -1;
         }
 
-        if (cfg->num_tracks >= MAX_MIXER_TRACKS) {
-            if (err_stream) {
-                fprintf(err_stream, "Error: too many sound profiles (max %d)\n", MAX_MIXER_TRACKS);
-            }
-            return -1;
-        }
-
         char item[64];
         memcpy(item, cur, len);
         item[len] = '\0';
@@ -88,7 +98,6 @@ static int parse_profile_spec(
         char *sep = strchr(item, ':');
         if (!sep) sep = strchr(item, '=');
 
-        SoundProfile prof;
         double vol = default_vol;
         int has_inline_vol = 0;
 
@@ -106,19 +115,54 @@ static int parse_profile_spec(
             has_inline_vol = 1;
         }
 
-        if (sound_profile_from_str(item, &prof) != 0) {
-            if (err_stream) {
-                fprintf(err_stream,
-                        "Error: unknown profile '%s' (expected 'cvt', 'fan', or 'geared')\n",
-                        item);
+        if (str_eq_ci(item, "geared+fan") || str_eq_ci(item, "geared-fan") || str_eq_ci(item, "car")) {
+            if (cfg->num_tracks + 2 > MAX_MIXER_TRACKS) {
+                if (err_stream) {
+                    fprintf(err_stream, "Error: too many sound profiles (max %d)\n", MAX_MIXER_TRACKS);
+                }
+                return -1;
             }
-            return -1;
+            size_t idx = cfg->num_tracks;
+            cfg->tracks[idx].profile = SOUND_PROFILE_GEARED;
+            cfg->tracks[idx].volume = vol;
+            cfg->tracks[idx + 1].profile = SOUND_PROFILE_FAN;
+            cfg->tracks[idx + 1].volume = vol * 0.5;
+            cfg->num_tracks += 2;
+            if (has_inline_vol) {
+                pending->count = 0;
+            } else {
+                pending->start_idx = idx;
+                pending->count = 2;
+                pending->scales[0] = 1.0;
+                pending->scales[1] = 0.5;
+            }
+        } else {
+            SoundProfile prof;
+            if (sound_profile_from_str(item, &prof) != 0) {
+                if (err_stream) {
+                    fprintf(err_stream,
+                            "Error: unknown profile '%s' (expected 'cvt', 'fan', 'geared', or 'car')\n",
+                            item);
+                }
+                return -1;
+            }
+            if (cfg->num_tracks >= MAX_MIXER_TRACKS) {
+                if (err_stream) {
+                    fprintf(err_stream, "Error: too many sound profiles (max %d)\n", MAX_MIXER_TRACKS);
+                }
+                return -1;
+            }
+            size_t idx = cfg->num_tracks++;
+            cfg->tracks[idx].profile = prof;
+            cfg->tracks[idx].volume = vol;
+            if (has_inline_vol) {
+                pending->count = 0;
+            } else {
+                pending->start_idx = idx;
+                pending->count = 1;
+                pending->scales[0] = 1.0;
+            }
         }
-
-        size_t idx = cfg->num_tracks++;
-        cfg->tracks[idx].profile = prof;
-        cfg->tracks[idx].volume = vol;
-        *last_pending_track = has_inline_vol ? -1 : (ptrdiff_t)idx;
 
         if (!comma) break;
         cur = comma + 1;
@@ -142,7 +186,8 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         "Plays one or more continuous engine/fan sounds modulated by CPU usage.\n"
         "\n"
         "Options:\n"
-        "  -p, --profile <spec>     Sound profile: cvt, fan, geared (default: %s)\n"
+        "  -p, --profile <spec>     Sound profile: cvt, fan, geared, car, geared+fan (default: %s)\n"
+        "                           car / geared+fan / geared-fan plays geared at vol and fan at 0.5x vol\n"
         "                           Repeat -p or use commas / :vol to layer sounds,\n"
         "                           e.g. -p fan:0.1 -p geared:0.2 or -p fan -v 0.1 -p geared -v 0.2\n"
         "  -v, --volume <level>     Volume from 0.0 to 1.0, or 0%% to 100%% (default: %.2f)\n"
@@ -167,7 +212,7 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     cfg->profile = DEFAULT_PROFILE;
 
     double default_vol = DEFAULT_VOLUME;
-    ptrdiff_t last_pending_track = -1;
+    PendingTrackGroup pending = {0, 0, {1.0, 1.0}};
 
     static const struct option long_opts[] = {
         {"profile",  required_argument, NULL, 'p'},
@@ -186,7 +231,7 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     while ((opt = getopt_long(argc, argv, "p:v:i:qh", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'p':
-                if (parse_profile_spec(optarg, default_vol, cfg, &last_pending_track, err_stream) != 0) {
+                if (parse_profile_spec(optarg, default_vol, cfg, &pending, err_stream) != 0) {
                     return CLI_ERROR;
                 }
                 break;
@@ -200,9 +245,11 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
                     }
                     return CLI_ERROR;
                 }
-                if (last_pending_track >= 0) {
-                    cfg->tracks[last_pending_track].volume = vol;
-                    last_pending_track = -1;
+                if (pending.count > 0) {
+                    for (size_t i = 0; i < pending.count; i++) {
+                        cfg->tracks[pending.start_idx + i].volume = vol * pending.scales[i];
+                    }
+                    pending.count = 0;
                 } else {
                     default_vol = vol;
                 }

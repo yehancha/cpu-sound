@@ -8,6 +8,7 @@ A lightweight macOS terminal app that synthesizes and layers continuous engine, 
   - `fan` (default): Continuous CPU cooling fan airflow whoosh and subtle 7-blade passing hum sweeping 1200–5600 RPM.
   - `cvt`: Continuous CVT-style combustion engine purr sweeping 800–6500 RPM with no gear shifts.
   - `geared`: 5-speed automatic transmission vehicle (`G1`–`G5`). Slow CPU increases trigger relaxed, early upshifts, while sudden CPU spikes trigger kickdown downshifts and high-RPM shifts.
+  - `car` / `geared+fan` / `geared-fan`: Combined alias playing `geared` at the configured/default volume and `fan` at half that volume.
 - **Sliding-window CPU averaging**: Samples host CPU load via macOS Mach APIs and averages it over a configurable time window (default: **10 seconds**).
 - **Thermal pressure alarm**: Monitors macOS thermal pressure (`com.apple.system.thermalpressurelevel`) and plays a warning beep once every 10 seconds whenever thermal pressure is above `Nominal`.
 - **Zero external dependencies**: Built with standard C11 and macOS `AudioToolbox`.
@@ -22,7 +23,7 @@ make
 ### Options
 
 ```text
--p, --profile <spec>     Sound profile: cvt, fan, geared (default: fan)
+-p, --profile <spec>     Sound profile: cvt, fan, geared, car, geared+fan (default: fan)
                          Repeat -p or use commas / :vol to layer sounds
 -v, --volume <level>     Volume from 0.0 to 1.0, or 0% to 100% (default: 0.05)
                          Applies to the preceding -p profile or as default

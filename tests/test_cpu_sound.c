@@ -295,6 +295,37 @@ static void test_cli_parsing(void) {
     assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
     assert(cfg.tracks[1].profile == SOUND_PROFILE_CVT && fabs(cfg.tracks[1].volume - 0.2) < 1e-9);
 
+    /* Combined geared+fan alias: default volume, trailing -v, leading -v, and inline :vol */
+    char *args_gf_default[] = {"cpu-sound", "-p", "geared+fan"};
+    assert(cli_parse_args(3, args_gf_default, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.05) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.025) < 1e-9);
+
+    char *args_gf_trail_v[] = {"cpu-sound", "-p", "geared+fan", "-v", "0.2"};
+    assert(cli_parse_args(5, args_gf_trail_v, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.2) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.1) < 1e-9);
+
+    char *args_gf_lead_v[] = {"cpu-sound", "-v", "0.3", "-p", "Geared-Fan"};
+    assert(cli_parse_args(5, args_gf_lead_v, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.3) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.15) < 1e-9);
+
+    char *args_gf_inline[] = {"cpu-sound", "-p", "geared+fan:40%"};
+    assert(cli_parse_args(3, args_gf_inline, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.2) < 1e-9);
+
+    char *args_car[] = {"cpu-sound", "-p", "car", "-v", "0.24"};
+    assert(cli_parse_args(5, args_car, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.24) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.12) < 1e-9);
+
     /* Invalid inline / trailing comma / too many tracks */
     char *args_bad_inline[] = {"cpu-sound", "-p", "fan:1.5"};
     assert(cli_parse_args(3, args_bad_inline, &cfg, NULL) == CLI_ERROR);
