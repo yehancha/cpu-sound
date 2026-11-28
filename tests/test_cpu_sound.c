@@ -1,0 +1,175 @@
+#include "cli.h"
+#include "cpu_monitor.h"
+#include "engine_synth.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static void test_cpu_monitor_sliding_window(void) {
+    CpuMonitor mon;
+    /* 10.0s window at 100ms -> 100 samples */
+    assert(cpu_monitor_init(&mon, 10.0, 100) == 0);
+    assert(mon.capacity == 100);
+    assert(cpu_monitor_average(&mon) == 0.0);
+    cpu_monitor_destroy(&mon);
+
+    /* 1.0s window at 100ms -> 10 samples */
+    assert(cpu_monitor_init(&mon, 1.0, 100) == 0);
+    assert(mon.capacity == 10);
+
+    for (int i = 0; i < 5; i++) {
+        cpu_monitor_push_sample(&mon, 40.0);
+    }
+    assert(fabs(cpu_monitor_average(&mon) - 40.0) < 1e-9);
+
+    for (int i = 0; i < 5; i++) {
+        cpu_monitor_push_sample(&mon, 60.0);
+    }
+    assert(fabs(cpu_monitor_average(&mon) - 50.0) < 1e-9);
+
+    /* Push 10 samples of 20.0 -> old samples evict completely */
+    for (int i = 0; i < 10; i++) {
+        cpu_monitor_push_sample(&mon, 20.0);
+    }
+    assert(fabs(cpu_monitor_average(&mon) - 20.0) < 1e-9);
+
+    /* Clamping out-of-range samples */
+    assert(cpu_monitor_init(&mon, 0.2, 100) == 0);
+    cpu_monitor_push_sample(&mon, -25.0);
+    cpu_monitor_push_sample(&mon, 150.0);
+    assert(fabs(cpu_monitor_average(&mon) - 50.0) < 1e-9);
+    cpu_monitor_destroy(&mon);
+
+    /* Live Mach host CPU sampling */
+    assert(cpu_monitor_init(&mon, 10.0, 100) == 0);
+    double inst = -1.0, avg = -1.0;
+    assert(cpu_monitor_sample(&mon, &inst, &avg) == 0);
+    assert(inst >= 0.0 && inst <= 100.0);
+    assert(avg >= 0.0 && avg <= 100.0);
+    cpu_monitor_destroy(&mon);
+}
+
+static double measure_zero_crossing_rate(const float *buf, size_t n, double sr) {
+    size_t crossings = 0;
+    for (size_t i = 1; i < n; i++) {
+        if ((buf[i - 1] < 0.0f && buf[i] >= 0.0f) ||
+            (buf[i - 1] >= 0.0f && buf[i] < 0.0f)) {
+            crossings++;
+        }
+    }
+    double duration = (double)n / sr;
+    return ((double)crossings * 0.5) / duration;
+}
+
+static void test_engine_synth_cvt_continuity(void) {
+    /* CVT RPM curve must be strictly monotonically increasing (no gear shifts) */
+    double prev_rpm = 0.0;
+    for (int pct = 0; pct <= 100; pct++) {
+        double rpm = engine_synth_load_to_rpm((double)pct / 100.0);
+        assert(rpm > prev_rpm);
+        prev_rpm = rpm;
+    }
+
+    /* Zero volume produces silence */
+    EngineSynth silent;
+    engine_synth_init(&silent, 44100.0, 0.0);
+    engine_synth_set_cpu(&silent, 75.0);
+    float sbuf[2048];
+    engine_synth_render_f32(&silent, sbuf, 2048);
+    for (size_t i = 0; i < 2048; i++) {
+        assert(sbuf[i] == 0.0f);
+    }
+
+    /* Pitch increases smoothly from low CPU to high CPU */
+    EngineSynth synth_low, synth_high;
+    engine_synth_init(&synth_low, 44100.0, 0.8);
+    engine_synth_init(&synth_high, 44100.0, 0.8);
+    engine_synth_set_cpu(&synth_low, 5.0);
+    engine_synth_set_cpu(&synth_high, 90.0);
+
+    /* Render 1.5s so smoothed_load converges, then measure last 0.5s */
+    const size_t total = 44100 + 22050;
+    float *buf_low = malloc(total * sizeof(float));
+    float *buf_high = malloc(total * sizeof(float));
+    assert(buf_low && buf_high);
+
+    /* Render in chunked buffers to also verify chunk-boundary continuity */
+    for (size_t off = 0; off < total; off += 1024) {
+        size_t n = (total - off > 1024) ? 1024 : (total - off);
+        engine_synth_render_f32(&synth_low, buf_low + off, n);
+        engine_synth_render_f32(&synth_high, buf_high + off, n);
+    }
+
+    double rms_low = 0.0, rms_high = 0.0;
+    for (size_t i = 44100; i < total; i++) {
+        assert(isfinite(buf_low[i]) && fabs(buf_low[i]) <= 1.0f);
+        assert(isfinite(buf_high[i]) && fabs(buf_high[i]) <= 1.0f);
+        rms_low += (double)buf_low[i] * (double)buf_low[i];
+        rms_high += (double)buf_high[i] * (double)buf_high[i];
+        /* Check no discontinuous jump across sample/chunk boundaries */
+        assert(fabs(buf_low[i] - buf_low[i - 1]) < 0.25f);
+        assert(fabs(buf_high[i] - buf_high[i - 1]) < 0.35f);
+    }
+    rms_low = sqrt(rms_low / 22050.0);
+    rms_high = sqrt(rms_high / 22050.0);
+    assert(rms_low > 0.01 && rms_high > 0.01);
+
+    double zcr_low = measure_zero_crossing_rate(buf_low + 44100, 22050, 44100.0);
+    double zcr_high = measure_zero_crossing_rate(buf_high + 44100, 22050, 44100.0);
+    assert(zcr_high > zcr_low);
+
+    free(buf_low);
+    free(buf_high);
+}
+
+static void test_cli_parsing(void) {
+    AppConfig cfg;
+
+    /* Default values when no arguments passed */
+    char *args_default[] = {"cpu-sound"};
+    assert(cli_parse_args(1, args_default, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.volume - 0.5) < 1e-9);
+    assert(fabs(cfg.interval_sec - 10.0) < 1e-9);
+    assert(cfg.quiet == 0);
+
+    /* Explicit float volume & interval */
+    char *args_custom[] = {"cpu-sound", "--volume", "0.85", "--interval", "5.5", "--quiet"};
+    assert(cli_parse_args(6, args_custom, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.volume - 0.85) < 1e-9);
+    assert(fabs(cfg.interval_sec - 5.5) < 1e-9);
+    assert(cfg.quiet == 1);
+
+    /* Percentage volume & short flags */
+    char *args_pct[] = {"cpu-sound", "-v", "75%", "-i", "15"};
+    assert(cli_parse_args(5, args_pct, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.volume - 0.75) < 1e-9);
+    assert(fabs(cfg.interval_sec - 15.0) < 1e-9);
+
+    /* Help flag */
+    char *args_help[] = {"cpu-sound", "--help"};
+    assert(cli_parse_args(2, args_help, &cfg, NULL) == CLI_EXIT_HELP);
+    assert(cfg.show_help == 1);
+
+    /* Invalid volume / interval / unknown flags */
+    char *args_bad_vol1[] = {"cpu-sound", "-v", "-0.1"};
+    assert(cli_parse_args(3, args_bad_vol1, &cfg, NULL) == CLI_ERROR);
+
+    char *args_bad_vol2[] = {"cpu-sound", "-v", "120%"};
+    assert(cli_parse_args(3, args_bad_vol2, &cfg, NULL) == CLI_ERROR);
+
+    char *args_bad_int[] = {"cpu-sound", "-i", "0"};
+    assert(cli_parse_args(3, args_bad_int, &cfg, NULL) == CLI_ERROR);
+
+    char *args_pos[] = {"cpu-sound", "extra"};
+    assert(cli_parse_args(2, args_pos, &cfg, NULL) == CLI_ERROR);
+}
+
+int main(void) {
+    test_cpu_monitor_sliding_window();
+    test_engine_synth_cvt_continuity();
+    test_cli_parsing();
+    printf("All tests passed!\n");
+    return 0;
+}
