@@ -20,7 +20,7 @@ AdaptiveTransConfig adaptive_trans_default_config(void) {
     AdaptiveTransConfig cfg;
     cfg.enabled = 1;
     cfg.temp_start_c = 50.0;
-    cfg.temp_max_c = 100.0;
+    cfg.temp_max_c = 80.0;
     cfg.temp_heat_tau_sec = 0.25;
     cfg.temp_cool_tau_sec = 0.50;
     cfg.sport_rise_tau_sec = 0.35;
@@ -65,6 +65,7 @@ void adaptive_trans_static_output(AdaptiveTransOutput *out) {
     out->upshift_rpm_boost = 0.0;
     out->downshift_rpm_boost = 0.0;
     out->upshift_max_rpm = 5900.0;
+    out->upshift_throttle_exp = 0.564;
     out->throttle_release_tau = 2.20;
 }
 
@@ -113,7 +114,7 @@ void adaptive_trans_evaluate(void *ctx, const AdaptiveTransInput *in, AdaptiveTr
         : at->cfg.temp_cool_tau_sec;
     at->filtered_temp_c = ema_step(at->filtered_temp_c, raw_temp_c, dt, temp_tau);
 
-    /* Map filtered temp above start_c (50C -> 100C+) to normalized [0.0, 1.0] */
+    /* Map filtered temp above start_c (50C -> 80C+) to normalized [0.0, 1.0] */
     double span = at->cfg.temp_max_c - at->cfg.temp_start_c;
     if (span < 1.0) span = 1.0;
     double temp_sport = clamp_d((at->filtered_temp_c - at->cfg.temp_start_c) / span, 0.0, 1.0);
@@ -143,11 +144,12 @@ void adaptive_trans_evaluate(void *ctx, const AdaptiveTransInput *in, AdaptiveTr
         ? ADAPTIVE_SRC_OFF
         : (in->has_temp ? ADAPTIVE_SRC_SENSOR : ADAPTIVE_SRC_FALLBACK);
 
-    /* Morph transmission schedule while keeping G5 reachable at 100C & 100% CPU */
+    /* Morph transmission schedule while keeping G5 reachable at 80C+ & 100% CPU */
     out->sustained_load_weight = 0.06 + 0.64 * s;
-    out->upshift_rpm_boost = 1500.0 * s;
+    out->upshift_rpm_boost = 2100.0 * s;
     out->downshift_rpm_boost = 1350.0 * s;
     out->upshift_max_rpm = 5900.0 + 200.0 * s;
+    out->upshift_throttle_exp = 0.564 + (1.0 - 0.564) * s;
     out->throttle_release_tau = 2.20 + 1.80 * s;
 }
 

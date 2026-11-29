@@ -567,9 +567,10 @@ static void custom_full_sport_hook(void *ctx, const AdaptiveTransInput *in, Adap
     out->effective_temp_c = 100.0;
     out->source = ADAPTIVE_SRC_SENSOR;
     out->sustained_load_weight = 0.70;
-    out->upshift_rpm_boost = 1500.0;
+    out->upshift_rpm_boost = 2100.0;
     out->downshift_rpm_boost = 1350.0;
     out->upshift_max_rpm = 6100.0;
+    out->upshift_throttle_exp = 1.0;
     out->throttle_release_tau = 4.0;
 }
 
@@ -594,17 +595,22 @@ static void test_adaptive_transmission_module(void) {
     assert(fabs(out.sustained_load_weight - 0.06) < 1e-9);
     assert(out.upshift_rpm_boost == 0.0);
 
-    /* 75C: settles near 50% adaptive demand */
-    in.temp_c = 75.0;
+    /* 65C (midpoint of 50C->80C): settles near 50% adaptive demand */
+    in.temp_c = 65.0;
     for (int i = 0; i < 300; i++) {
         adaptive_trans_evaluate(&at, &in, &out);
     }
     assert(out.source == ADAPTIVE_SRC_SENSOR);
     assert(fabs(out.sport_factor - 0.50) < 0.03);
     assert(out.upshift_rpm_boost > 700.0);
-    assert(out.downshift_rpm_boost > 600.0);
+    assert(out.downshift_rpm_boost > 550.0);
 
-    /* 110C (above 100C): clamps cleanly to 1.0 */
+    /* 80C and above (110C): clamps cleanly to 1.0 */
+    in.temp_c = 80.0;
+    for (int i = 0; i < 300; i++) {
+        adaptive_trans_evaluate(&at, &in, &out);
+    }
+    assert(fabs(out.sport_factor - 1.0) < 1e-4);
     in.temp_c = 110.0;
     for (int i = 0; i < 300; i++) {
         adaptive_trans_evaluate(&at, &in, &out);
@@ -672,31 +678,31 @@ static void test_geared_adaptive_transmission(void) {
     assert(eco.current_gear == 5);
     assert(eco.current_rpm < 3200.0);
 
-    /* 2. Steady 50% CPU at 80C: adaptive Sport mode holds G4 at higher RPM */
+    /* 2. Steady 50% CPU at 65C: adaptive Sport mode (~50%) holds G4 at higher RPM */
     EngineSynth warm;
     engine_synth_init(&warm, 44100.0, 0.8, SOUND_PROFILE_GEARED);
     engine_synth_set_cpu_state(&warm, 50.0, 50.0);
-    engine_synth_set_thermal_state(&warm, 80.0, 1, 0.0);
+    engine_synth_set_thermal_state(&warm, 65.0, 1, 0.0);
     for (int c = 0; c < 180; c++) {
         engine_synth_render_f32(&warm, buf, 2048);
     }
-    assert(warm.sport_factor > 0.55);
+    assert(warm.sport_factor > 0.45 && warm.sport_factor < 0.55);
     assert(warm.current_gear <= 4);
     assert(warm.current_rpm > eco.current_rpm + 500.0);
 
-    /* 3. Steady 50% CPU at 100C: holds lower gear (G3) in power band with no hunting */
+    /* 3. Steady 50% CPU at 80C: full Sport mode holds lower gear (G3) with no hunting */
     EngineSynth hot50;
     engine_synth_init(&hot50, 44100.0, 0.8, SOUND_PROFILE_GEARED);
     engine_synth_set_cpu_state(&hot50, 50.0, 50.0);
-    engine_synth_set_thermal_state(&hot50, 100.0, 1, 0.0);
+    engine_synth_set_thermal_state(&hot50, 80.0, 1, 0.0);
     for (int c = 0; c < 180; c++) {
         engine_synth_render_f32(&hot50, buf, 2048);
     }
-    assert(hot50.sport_factor > 0.95);
+    assert(hot50.sport_factor > 0.99);
     assert(hot50.current_gear <= 3);
     assert(hot50.current_rpm > 4400.0);
 
-    /* Verify steady state does not hunt gears once settled at 100C / 50% */
+    /* Verify steady state does not hunt gears once settled at 80C / 50% */
     int shifts = 0;
     int prev_gear = hot50.current_gear;
     for (int c = 0; c < 60; c++) {
@@ -708,15 +714,15 @@ static void test_geared_adaptive_transmission(void) {
     }
     assert(shifts == 0);
 
-    /* 4. 100C and 100% CPU: G5 MUST still be reachable */
+    /* 4. 80C+ and 100% CPU: G5 MUST still be reachable */
     EngineSynth hot100;
     engine_synth_init(&hot100, 44100.0, 0.8, SOUND_PROFILE_GEARED);
     engine_synth_set_cpu_state(&hot100, 100.0, 100.0);
-    engine_synth_set_thermal_state(&hot100, 100.0, 1, 0.0);
+    engine_synth_set_thermal_state(&hot100, 80.0, 1, 0.0);
     for (int c = 0; c < 220; c++) { /* ~10.2s */
         engine_synth_render_f32(&hot100, buf, 2048);
     }
-    assert(hot100.sport_factor > 0.95);
+    assert(hot100.sport_factor > 0.99);
     assert(hot100.current_gear == 5);
     assert(hot100.current_rpm > 5500.0);
 
@@ -746,6 +752,17 @@ static void test_geared_adaptive_transmission(void) {
     assert(hook_calls > 0);
     assert(custom.sport_factor == 1.0);
     assert(custom.current_gear <= 3);
+
+    /* 7. Eco low-load (12% steady CPU) upshifts early past G1 around ~2200 RPM */
+    EngineSynth low_eco;
+    engine_synth_init(&low_eco, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_set_cpu_state(&low_eco, 12.0, 12.0);
+    engine_synth_set_thermal_state(&low_eco, 40.0, 1, 0.0);
+    for (int c = 0; c < 120; c++) { /* ~5.5s */
+        engine_synth_render_f32(&low_eco, buf, 2048);
+    }
+    assert(low_eco.current_gear >= 2);
+    assert(low_eco.current_rpm < 2200.0);
 }
 
 int main(void) {

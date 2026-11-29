@@ -10,7 +10,7 @@ typedef enum {
 typedef struct {
     int enabled;                  /* Non-zero to enable adaptive modulation */
     double temp_start_c;          /* Start adaptive ramp above this temp (default: 50.0 C) */
-    double temp_max_c;            /* Full high-demand mode at this temp (default: 100.0 C) */
+    double temp_max_c;            /* Full high-demand mode at this temp (default: 80.0 C) */
     double temp_heat_tau_sec;     /* Smoothing time constant when warming (seconds) */
     double temp_cool_tau_sec;     /* Smoothing time constant when cooling (seconds) */
     double sport_rise_tau_sec;    /* Ramp-up smoothing for sport_factor (seconds) */
@@ -40,6 +40,7 @@ typedef struct {
     double upshift_rpm_boost;     /* Added to relaxed upshift RPM threshold */
     double downshift_rpm_boost;   /* Added to downshift RPM threshold */
     double upshift_max_rpm;       /* High-throttle upshift RPM ceiling */
+    double upshift_throttle_exp;  /* Throttle shaping exponent for upshift curve */
     double throttle_release_tau;  /* Throttle release time constant (seconds) */
 } AdaptiveTransOutput;
 
@@ -59,7 +60,7 @@ typedef struct {
     int has_seen_temp;
 } AdaptiveTrans;
 
-/* Returns the default adaptive transmission configuration (50C -> 100C ramp). */
+/* Returns the default adaptive transmission configuration (50C -> 80C ramp). */
 AdaptiveTransConfig adaptive_trans_default_config(void);
 
 /* Initializes an AdaptiveTrans instance (uses defaults if cfg is NULL). */

@@ -244,12 +244,19 @@ static double synth_engine_combustion(
 ) {
     const double sr = synth->sample_rate;
     const double two_pi = 2.0 * M_PI;
-    const double noise_alpha = 1.0 - exp(-two_pi * 420.0 / sr);
 
-    /* Subtle organic combustion flutter (~5.5-9.5 Hz) */
-    double lfo_hz = 5.5 + 4.0 * load;
+    /* Combine nonlinear RPM presence with load so 2000-3500 RPM sounds distinct from idle */
+    double rpm_norm = clamp_d((rpm - 800.0) / (6500.0 - 800.0), 0.0, 1.0);
+    double presence = clamp_d(0.62 * pow(rpm_norm, 0.55) + 0.38 * load, 0.0, 1.0);
+
+    double noise_hz = 320.0 + 700.0 * presence;
+    const double noise_alpha = 1.0 - exp(-two_pi * noise_hz / sr);
+
+    /* Idle lope at low RPM that smooths out as engine spins up */
+    double lfo_hz = 5.5 + 3.5 * presence;
     synth->lfo_phase = wrap_phase(synth->lfo_phase + two_pi * lfo_hz / sr);
-    double flutter = 1.0 + 0.012 * sin(synth->lfo_phase);
+    double flutter_depth = 0.016 * (1.0 - 0.75 * presence);
+    double flutter = 1.0 + flutter_depth * sin(synth->lfo_phase);
 
     /* 4-cylinder 4-stroke firing frequency: (RPM / 60) * 2 = RPM / 30 Hz */
     double fire_hz = (rpm / 30.0) * flutter;
@@ -261,25 +268,29 @@ static double synth_engine_combustion(
     double p = synth->phase;
     double sp = synth->sub_phase;
 
-    double harm_balance = 0.35 + 0.65 * load;
+    double sub_gain = 0.30 - 0.16 * presence;
+    double harm_balance = 0.25 + 0.75 * presence;
     double pulse =
-        0.32 * sin(sp) +                     /* 0.5x crankshaft rumble */
-        0.55 * sin(p) +                      /* 1x fundamental firing */
-        0.34 * sin(2.0 * p + 0.4) +          /* 2x body harmonic */
-        0.18 * harm_balance * sin(3.0 * p) + /* 3x midrange growl */
-        0.10 * harm_balance * sin(4.0 * p) + /* 4x intake bite */
-        0.05 * harm_balance * sin(6.0 * p);  /* 6x mechanical sheen */
+        sub_gain * sin(sp) +                        /* 0.5x crankshaft rumble (stronger at idle) */
+        0.52 * sin(p) +                             /* 1x fundamental firing */
+        (0.32 + 0.12 * presence) * sin(2.0 * p + 0.4) + /* 2x body harmonic */
+        0.24 * harm_balance * sin(3.0 * p) +        /* 3x midrange growl */
+        0.15 * harm_balance * sin(4.0 * p + 0.2) +  /* 4x intake bite */
+        0.09 * harm_balance * sin(5.0 * p) +        /* 5x exhaust rasp */
+        0.06 * harm_balance * sin(6.0 * p);         /* 6x mechanical sheen */
 
-    double drive = 1.15 + 1.25 * load;
-    double shaped = tanh(pulse * drive);
+    /* Asymmetric combustion saturation generates natural even/odd upper harmonics */
+    double drive = 1.10 + 1.50 * presence;
+    double bias = 0.12 * presence;
+    double shaped = tanh((pulse + bias) * drive) - tanh(bias * drive);
 
     double raw_noise = next_noise(&synth->rng_state);
     synth->noise_lp += noise_alpha * (raw_noise - synth->noise_lp);
     double pulse_env = 0.65 + 0.35 * (0.5 + 0.5 * sin(p));
-    double air_noise = synth->noise_lp * (0.06 + 0.14 * load) * pulse_env;
+    double air_noise = synth->noise_lp * (0.04 + 0.15 * presence) * pulse_env;
 
-    *out_cutoff_hz = 240.0 + 1150.0 * pow(load, 0.9);
-    *out_level = 0.55 + 0.35 * load;
+    *out_cutoff_hz = 220.0 + 1800.0 * pow(presence, 0.90) + 400.0 * load;
+    *out_level = 0.50 + 0.42 * presence;
     return shaped + air_noise;
 }
 
@@ -341,13 +352,15 @@ static double synth_geared_sample(EngineSynth *synth, double avg_load, double in
     double throttle = synth->throttle;
     double speed = synth->vehicle_speed;
 
-    /* Slightly progressive relaxed shift points in upper gears spread shifts cleanly,
+    /* Progressive shift points in upper gears spread shifts cleanly,
      * biased upward by the pluggable adaptive module under high demand/temperature. */
-    double gear_bias = (double)(synth->current_gear - 1) * 80.0;
-    double base_up = 2600.0 + gear_bias + adapt.upshift_rpm_boost;
+    double gear_bias = (double)(synth->current_gear - 1) * (95.0 - 15.0 * synth->sport_factor);
+    double base_up = 2000.0 + gear_bias + adapt.upshift_rpm_boost;
     double max_up = fmax(base_up, adapt.upshift_max_rpm);
-    double upshift_rpm = base_up + (max_up - base_up) * throttle;
-    double downshift_rpm = fmin(1200.0 + 2200.0 * throttle + adapt.downshift_rpm_boost, 3750.0);
+    double thr_exp = (adapt.upshift_throttle_exp > 0.0) ? adapt.upshift_throttle_exp : 1.0;
+    double thr_shaped = (throttle > 0.0) ? pow(throttle, thr_exp) : 0.0;
+    double upshift_rpm = base_up + (max_up - base_up) * thr_shaped;
+    double downshift_rpm = fmin(1350.0 + 2200.0 * throttle + adapt.downshift_rpm_boost, 3900.0);
 
     double target_rpm = geared_gear_rpm(synth->current_gear, speed);
 
