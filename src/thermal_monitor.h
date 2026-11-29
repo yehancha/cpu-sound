@@ -39,7 +39,7 @@ ThermalLevel thermal_monitor_read(const ThermalMonitor *mon);
 int thermal_monitor_read_temp_c(const ThermalMonitor *mon, double *out_temp_c);
 
 /* Configures the sliding window used by thermal_monitor_sample_temp_c()
- * (matching the CPU monitor's window_seconds and sample_interval_ms). */
+ * for the given window_seconds and sample_interval_ms. */
 int thermal_monitor_set_window(ThermalMonitor *mon, double window_seconds, int sample_interval_ms);
 
 /* Pushes a CPU temperature reading (C) into the sliding window and returns the moving average. */

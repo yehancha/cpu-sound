@@ -10,6 +10,7 @@
 
 #define SAMPLE_RATE_HZ 44100.0
 #define POLL_INTERVAL_MS 100
+#define THERMAL_WINDOW_MULTIPLIER 10.0
 #define STATUS_BAR_WIDTH 16
 
 static volatile sig_atomic_t g_running = 1;
@@ -53,7 +54,9 @@ static void print_header(const AppConfig *cfg) {
                sound_profile_name(cfg->tracks[i].profile),
                cfg->tracks[i].volume * 100.0);
     }
-    printf(") | Avg: %.1fs | Press Ctrl+C to stop\n", cfg->interval_sec);
+    printf(") | Avg: %.1fs (Therm: %.1fs) | Press Ctrl+C to stop\n",
+           cfg->interval_sec,
+           cfg->interval_sec * THERMAL_WINDOW_MULTIPLIER);
     fflush(stdout);
 }
 
@@ -131,7 +134,7 @@ int main(int argc, char *argv[]) {
 
     ThermalMonitor thermal;
     thermal_monitor_init(&thermal, THERMAL_ALARM_INTERVAL_SEC);
-    thermal_monitor_set_window(&thermal, cfg.interval_sec, POLL_INTERVAL_MS);
+    thermal_monitor_set_window(&thermal, cfg.interval_sec * THERMAL_WINDOW_MULTIPLIER, POLL_INTERVAL_MS);
 
     AudioOutput *audio = audio_output_start_tracks(SAMPLE_RATE_HZ, cfg.tracks, cfg.num_tracks);
     if (!audio) {
