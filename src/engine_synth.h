@@ -17,12 +17,17 @@ typedef enum {
 typedef struct {
     SoundProfile profile;
     double volume;
+    double cpu_threshold;     /* Minimum CPU % [0.0, 100.0] to output sound */
+    int has_cpu_threshold;    /* Non-zero if cpu_threshold is set; 0 uses profile default */
 } SoundTrackConfig;
 
 typedef struct {
     double sample_rate;
     double volume;          /* Master gain [0.0, 1.0] */
     SoundProfile profile;   /* Active synthesis profile */
+    double cpu_threshold_pct; /* Lower CPU % threshold [0.0, 100.0] to start sound output */
+    double gate_gain;       /* Smooth output gate gain [0.0, 1.0] for threshold fade-in/out */
+    int output_active;      /* Non-zero when CPU meets cpu_threshold_pct */
     double target_cpu_pct;  /* Averaged CPU load [0.0, 100.0] */
     double inst_cpu_pct;    /* Instantaneous CPU load [0.0, 100.0] */
     double smoothed_load;   /* Smoothed normalized load [0.0, 1.0] */
@@ -74,8 +79,14 @@ int sound_profile_from_str(const char *name, SoundProfile *out_profile);
 /* Returns the human-readable name for a SoundProfile. */
 const char *sound_profile_name(SoundProfile profile);
 
+/* Returns the default lower CPU % threshold to start sound output for a SoundProfile. */
+double engine_synth_default_threshold(SoundProfile profile);
+
 /* Initializes the synthesizer at the given sample rate, volume [0.0, 1.0], and profile. */
 void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, SoundProfile profile);
+
+/* Updates the lower CPU % threshold [0.0, 100.0] to start sound output. */
+void engine_synth_set_cpu_threshold(EngineSynth *synth, double threshold_pct);
 
 /* Updates both averaged and instantaneous CPU usage percentages [0.0, 100.0]. */
 void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double inst_cpu_pct);

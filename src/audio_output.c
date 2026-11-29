@@ -22,6 +22,7 @@ struct AudioOutput {
     _Atomic double track_rpms[MAX_MIXER_TRACKS];
     _Atomic int track_gears[MAX_MIXER_TRACKS];
     _Atomic double track_sport_factors[MAX_MIXER_TRACKS];
+    _Atomic int track_active[MAX_MIXER_TRACKS];
     _Atomic unsigned int beep_seq;
     unsigned int last_beep_seq;
     _Atomic int stopping;
@@ -64,6 +65,7 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
         atomic_store_explicit(&out->track_rpms[i], out->mixer.tracks[i].current_rpm, memory_order_relaxed);
         atomic_store_explicit(&out->track_gears[i], out->mixer.tracks[i].current_gear, memory_order_relaxed);
         atomic_store_explicit(&out->track_sport_factors[i], out->mixer.tracks[i].sport_factor, memory_order_relaxed);
+        atomic_store_explicit(&out->track_active[i], out->mixer.tracks[i].output_active, memory_order_relaxed);
     }
 
     AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
@@ -91,9 +93,11 @@ AudioOutput *audio_output_start_tracks(double sample_rate,
     for (size_t i = 0; i < MAX_MIXER_TRACKS; i++) {
         double rpm = (i < out->mixer.num_tracks) ? out->mixer.tracks[i].current_rpm : 0.0;
         int gear = (i < out->mixer.num_tracks) ? out->mixer.tracks[i].current_gear : 1;
+        int active = (i < out->mixer.num_tracks) ? out->mixer.tracks[i].output_active : 0;
         atomic_init(&out->track_rpms[i], rpm);
         atomic_init(&out->track_gears[i], gear);
         atomic_init(&out->track_sport_factors[i], 0.0);
+        atomic_init(&out->track_active[i], active);
     }
     atomic_init(&out->beep_seq, 0);
     out->last_beep_seq = 0;
@@ -145,7 +149,7 @@ AudioOutput *audio_output_start_tracks(double sample_rate,
 }
 
 AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile profile) {
-    SoundTrackConfig track = { profile, volume };
+    SoundTrackConfig track = { profile, volume, 0.0, 0 };
     return audio_output_start_tracks(sample_rate, &track, 1);
 }
 
@@ -184,6 +188,11 @@ int audio_output_get_track_gear(AudioOutput *out, size_t track_idx) {
 double audio_output_get_track_sport_factor(AudioOutput *out, size_t track_idx) {
     if (!out || track_idx >= out->mixer.num_tracks) return 0.0;
     return atomic_load_explicit(&out->track_sport_factors[track_idx], memory_order_relaxed);
+}
+
+int audio_output_is_track_active(AudioOutput *out, size_t track_idx) {
+    if (!out || track_idx >= out->mixer.num_tracks) return 0;
+    return atomic_load_explicit(&out->track_active[track_idx], memory_order_relaxed);
 }
 
 double audio_output_get_rpm(AudioOutput *out) {

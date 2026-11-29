@@ -21,9 +21,17 @@ typedef struct {
     size_t start_idx;
     size_t count;
     double scales[2];
+    size_t thresh_start_idx;
+    size_t thresh_count;
 } PendingTrackGroup;
 
-static int parse_volume_value(const char *str, double *out_val) {
+static int parse_bounded_number(
+    const char *str,
+    double min_val,
+    double max_val,
+    double pct_scale,
+    double *out_val
+) {
     if (!str || str[0] == '\0') return -1;
 
     errno = 0;
@@ -35,17 +43,25 @@ static int parse_volume_value(const char *str, double *out_val) {
 
     if (*end == '%') {
         if (end[1] != '\0') return -1;
-        val /= 100.0;
+        val *= pct_scale;
     } else if (*end != '\0') {
         return -1;
     }
 
-    if (val < 0.0 || val > 1.0) {
+    if (val < min_val || val > max_val) {
         return -1;
     }
 
     *out_val = val;
     return 0;
+}
+
+static int parse_volume_value(const char *str, double *out_val) {
+    return parse_bounded_number(str, 0.0, 1.0, 0.01, out_val);
+}
+
+static int parse_threshold_value(const char *str, double *out_val) {
+    return parse_bounded_number(str, 0.0, 100.0, 1.0, out_val);
 }
 
 static int parse_interval_value(const char *str, double *out_val) {
@@ -69,6 +85,8 @@ static int parse_interval_value(const char *str, double *out_val) {
 static int parse_profile_spec(
     const char *spec,
     double default_vol,
+    int has_default_thresh,
+    double default_thresh,
     AppConfig *cfg,
     PendingTrackGroup *pending,
     FILE *err_stream
@@ -80,6 +98,7 @@ static int parse_profile_spec(
         return -1;
     }
 
+    size_t group_start = cfg->num_tracks;
     const char *cur = spec;
     while (*cur != '\0') {
         const char *comma = strchr(cur, ',');
@@ -125,8 +144,16 @@ static int parse_profile_spec(
             size_t idx = cfg->num_tracks;
             cfg->tracks[idx].profile = SOUND_PROFILE_GEARED;
             cfg->tracks[idx].volume = vol;
+            cfg->tracks[idx].cpu_threshold = has_default_thresh
+                ? default_thresh
+                : engine_synth_default_threshold(SOUND_PROFILE_GEARED);
+            cfg->tracks[idx].has_cpu_threshold = 1;
             cfg->tracks[idx + 1].profile = SOUND_PROFILE_FAN;
             cfg->tracks[idx + 1].volume = vol * 0.25;
+            cfg->tracks[idx + 1].cpu_threshold = has_default_thresh
+                ? default_thresh
+                : engine_synth_default_threshold(SOUND_PROFILE_FAN);
+            cfg->tracks[idx + 1].has_cpu_threshold = 1;
             cfg->num_tracks += 2;
             if (has_inline_vol) {
                 pending->count = 0;
@@ -155,6 +182,10 @@ static int parse_profile_spec(
             size_t idx = cfg->num_tracks++;
             cfg->tracks[idx].profile = prof;
             cfg->tracks[idx].volume = vol;
+            cfg->tracks[idx].cpu_threshold = has_default_thresh
+                ? default_thresh
+                : engine_synth_default_threshold(prof);
+            cfg->tracks[idx].has_cpu_threshold = 1;
             if (has_inline_vol) {
                 pending->count = 0;
             } else {
@@ -174,6 +205,8 @@ static int parse_profile_spec(
         }
     }
 
+    pending->thresh_start_idx = group_start;
+    pending->thresh_count = cfg->num_tracks - group_start;
     return 0;
 }
 
@@ -192,6 +225,9 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         "                           e.g. -p fan:0.1 -p geared:0.2 or -p fan -v 0.1 -p geared -v 0.2\n"
         "  -v, --volume <level>     Volume from 0.0 to 1.0, or 0%% to 100%% (default: %.2f)\n"
         "                           Applies to the preceding -p profile or as default\n"
+        "  -t, --threshold <pct>    Lower CPU %% acting as 0%% (scales [pct, 100%%] -> [0, 100%%])\n"
+        "                           (default: %.0f%% for fan, %.0f%% for others)\n"
+        "                           Applies to the preceding -p profile or as default\n"
         "  -i, --interval <seconds> CPU usage averaging window in seconds, (0, 3600]\n"
         "                           (default: %.1f)\n"
         "      --no-adaptive        Disable thermal adaptive transmission for geared profile\n"
@@ -200,6 +236,8 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         name,
         "fan",
         DEFAULT_VOLUME,
+        engine_synth_default_threshold(SOUND_PROFILE_FAN),
+        engine_synth_default_threshold(SOUND_PROFILE_CVT),
         DEFAULT_INTERVAL_SEC
     );
 }
@@ -209,12 +247,15 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
 
     memset(cfg, 0, sizeof(*cfg));
     cfg->volume = DEFAULT_VOLUME;
+    cfg->cpu_threshold = engine_synth_default_threshold(DEFAULT_PROFILE);
     cfg->interval_sec = DEFAULT_INTERVAL_SEC;
     cfg->profile = DEFAULT_PROFILE;
     cfg->adaptive_trans = 1;
 
     double default_vol = DEFAULT_VOLUME;
-    PendingTrackGroup pending = {0, 0, {1.0, 1.0}};
+    int has_default_thresh = 0;
+    double default_thresh = 0.0;
+    PendingTrackGroup pending = {0, 0, {1.0, 1.0}, 0, 0};
 
     enum {
         OPT_ADAPTIVE = 1000,
@@ -224,6 +265,7 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     static const struct option long_opts[] = {
         {"profile",     required_argument, NULL, 'p'},
         {"volume",      required_argument, NULL, 'v'},
+        {"threshold",   required_argument, NULL, 't'},
         {"interval",    required_argument, NULL, 'i'},
         {"adaptive",    no_argument,       NULL, OPT_ADAPTIVE},
         {"no-adaptive", no_argument,       NULL, OPT_NO_ADAPTIVE},
@@ -237,10 +279,11 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     opterr = 0;
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "p:v:i:qh", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "p:v:t:i:qh", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'p':
-                if (parse_profile_spec(optarg, default_vol, cfg, &pending, err_stream) != 0) {
+                if (parse_profile_spec(optarg, default_vol, has_default_thresh, default_thresh,
+                                       cfg, &pending, err_stream) != 0) {
                     return CLI_ERROR;
                 }
                 break;
@@ -261,6 +304,28 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
                     pending.count = 0;
                 } else {
                     default_vol = vol;
+                }
+                break;
+            }
+            case 't': {
+                double thresh = 0.0;
+                if (parse_threshold_value(optarg, &thresh) != 0) {
+                    if (err_stream) {
+                        fprintf(err_stream,
+                                "Error: invalid threshold '%s' (expected 0-100 or 0%%-100%%)\n",
+                                optarg);
+                    }
+                    return CLI_ERROR;
+                }
+                if (pending.thresh_count > 0) {
+                    for (size_t i = 0; i < pending.thresh_count; i++) {
+                        cfg->tracks[pending.thresh_start_idx + i].cpu_threshold = thresh;
+                        cfg->tracks[pending.thresh_start_idx + i].has_cpu_threshold = 1;
+                    }
+                    pending.thresh_count = 0;
+                } else {
+                    has_default_thresh = 1;
+                    default_thresh = thresh;
                 }
                 break;
             }
@@ -309,11 +374,16 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     if (cfg->num_tracks == 0) {
         cfg->tracks[0].profile = DEFAULT_PROFILE;
         cfg->tracks[0].volume = default_vol;
+        cfg->tracks[0].cpu_threshold = has_default_thresh
+            ? default_thresh
+            : engine_synth_default_threshold(DEFAULT_PROFILE);
+        cfg->tracks[0].has_cpu_threshold = 1;
         cfg->num_tracks = 1;
     }
 
     cfg->profile = cfg->tracks[0].profile;
     cfg->volume = cfg->tracks[0].volume;
+    cfg->cpu_threshold = cfg->tracks[0].cpu_threshold;
 
     return CLI_OK;
 }

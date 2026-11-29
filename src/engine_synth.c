@@ -23,12 +23,13 @@ typedef struct {
     double idle_rpm;
     double max_rpm;
     double rpm_exponent;
+    double default_cpu_threshold;
 } ProfileSpec;
 
 static const ProfileSpec PROFILE_SPECS[] = {
-    { "cvt",    "CVT",       SOUND_PROFILE_CVT,     ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 0.85 },
-    { "fan",    "CPU Fan",   SOUND_PROFILE_FAN,    1200.0, 5600.0, 0.85 },
-    { "geared", "Geared 5AT", SOUND_PROFILE_GEARED, ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 1.00 }
+    { "cvt",    "CVT",        SOUND_PROFILE_CVT,     ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 0.85,  0.0 },
+    { "fan",    "CPU Fan",    SOUND_PROFILE_FAN,     1200.0,          5600.0,             0.85, 20.0 },
+    { "geared", "Geared 5AT", SOUND_PROFILE_GEARED,  ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 1.00,  0.0 }
 };
 
 /* Overall drive ratios for 5-speed automatic transmission (Gear 1..5). */
@@ -70,6 +71,10 @@ const char *sound_profile_name(SoundProfile profile) {
     return get_profile_spec(profile)->display_name;
 }
 
+double engine_synth_default_threshold(SoundProfile profile) {
+    return get_profile_spec(profile)->default_cpu_threshold;
+}
+
 static double clamp_d(double v, double lo, double hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
@@ -100,6 +105,26 @@ double engine_synth_load_to_rpm(SoundProfile profile, double load) {
     return spec->idle_rpm + (spec->max_rpm - spec->idle_rpm) * shaped;
 }
 
+static void update_output_active(EngineSynth *synth) {
+    if (synth->cpu_threshold_pct <= 0.0) {
+        synth->output_active = 1;
+    } else {
+        synth->output_active = (synth->target_cpu_pct > synth->cpu_threshold_pct) ? 1 : 0;
+    }
+}
+
+static double scale_cpu_to_load(double cpu_pct, double threshold_pct) {
+    double t = clamp_d(threshold_pct, 0.0, 100.0);
+    double c = clamp_d(cpu_pct, 0.0, 100.0);
+    if (t <= 0.0) {
+        return c / 100.0;
+    }
+    if (c <= t || t >= 100.0) {
+        return 0.0;
+    }
+    return clamp_d((c - t) / (100.0 - t), 0.0, 1.0);
+}
+
 void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, SoundProfile profile) {
     if (!synth) return;
     synth->sample_rate = (sample_rate > 0.0) ? sample_rate : 44100.0;
@@ -109,8 +134,11 @@ void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, So
     } else {
         synth->profile = SOUND_PROFILE_CVT;
     }
+    synth->cpu_threshold_pct = engine_synth_default_threshold(synth->profile);
     synth->target_cpu_pct = 0.0;
     synth->inst_cpu_pct = 0.0;
+    update_output_active(synth);
+    synth->gate_gain = synth->output_active ? 1.0 : 0.0;
     synth->smoothed_load = 0.0;
     synth->current_rpm = engine_synth_load_to_rpm(synth->profile, 0.0);
 
@@ -189,10 +217,20 @@ static double render_beep_sample(
     return out;
 }
 
+void engine_synth_set_cpu_threshold(EngineSynth *synth, double threshold_pct) {
+    if (!synth) return;
+    synth->cpu_threshold_pct = clamp_d(threshold_pct, 0.0, 100.0);
+    update_output_active(synth);
+    if (synth->cpu_threshold_pct <= 0.0) {
+        synth->gate_gain = 1.0;
+    }
+}
+
 void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double inst_cpu_pct) {
     if (!synth) return;
     synth->target_cpu_pct = clamp_d(avg_cpu_pct, 0.0, 100.0);
     synth->inst_cpu_pct = clamp_d(inst_cpu_pct, 0.0, 100.0);
+    update_output_active(synth);
 }
 
 void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct) {
@@ -502,14 +540,32 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
 
     const double sr = synth->sample_rate;
     const double two_pi = 2.0 * M_PI;
-    /* Smooth load transitions (~180 ms time constant) so pitch glides cleanly. */
+    /* Smooth load transitions (~180 ms time constant) so pitch and threshold fade glide cleanly. */
     const double load_alpha = 1.0 - exp(-1.0 / (0.18 * sr));
-    const double target_load = synth->target_cpu_pct / 100.0;
-    const double inst_load = synth->inst_cpu_pct / 100.0;
+    const double target_load = scale_cpu_to_load(synth->target_cpu_pct, synth->cpu_threshold_pct);
+    const double inst_load = scale_cpu_to_load(synth->inst_cpu_pct, synth->cpu_threshold_pct);
 
     for (size_t i = 0; i < num_frames; i++) {
         synth->smoothed_load += load_alpha * (target_load - synth->smoothed_load);
+        if (target_load <= 0.0 && synth->smoothed_load < 1e-6) {
+            synth->smoothed_load = 0.0;
+        }
         double load = clamp_d(synth->smoothed_load, 0.0, 1.0);
+
+        if (synth->cpu_threshold_pct <= 0.0) {
+            synth->gate_gain = 1.0;
+        } else if (load <= 0.0) {
+            synth->gate_gain = 0.0;
+        } else {
+            /* Equal-power ramp from silence at threshold (load=0) across first 10% of scaled range */
+            const double knee = 0.10;
+            if (load >= knee) {
+                synth->gate_gain = 1.0;
+            } else {
+                double k = load / knee;
+                synth->gate_gain = sin(0.5 * M_PI * k);
+            }
+        }
 
         double filtered = 0.0;
         if (synth->profile == SOUND_PROFILE_FAN) {
@@ -538,7 +594,7 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
         synth->dc_prev_in = filtered;
         synth->dc_prev_out = dc_out;
 
-        double sample = tanh(dc_out) * synth->volume;
+        double sample = tanh(dc_out) * synth->volume * synth->gate_gain;
         sample += render_beep_sample(
             sr,
             synth->volume,
@@ -587,6 +643,9 @@ int engine_mixer_init(EngineMixer *mixer, double sample_rate,
     for (size_t i = 0; i < num_tracks; i++) {
         double vol = clamp_d(tracks[i].volume, 0.0, 1.0);
         engine_synth_init(&mixer->tracks[i], sr, vol, tracks[i].profile);
+        if (tracks[i].has_cpu_threshold) {
+            engine_synth_set_cpu_threshold(&mixer->tracks[i], tracks[i].cpu_threshold);
+        }
         if (vol > mixer->max_volume) {
             mixer->max_volume = vol;
         }

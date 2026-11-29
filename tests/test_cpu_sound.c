@@ -88,7 +88,8 @@ static void verify_profile_synthesis(SoundProfile profile) {
     EngineSynth synth_low, synth_high;
     engine_synth_init(&synth_low, 44100.0, 0.8, profile);
     engine_synth_init(&synth_high, 44100.0, 0.8, profile);
-    engine_synth_set_cpu(&synth_low, 5.0);
+    double low_cpu = (profile == SOUND_PROFILE_FAN) ? 35.0 : 5.0;
+    engine_synth_set_cpu(&synth_low, low_cpu);
     engine_synth_set_cpu(&synth_high, 90.0);
 
     /* Render 1.5s so smoothed_load converges, then measure last 0.5s */
@@ -268,11 +269,45 @@ static void test_cli_parsing(void) {
     assert(cfg.num_tracks == 1);
     assert(fabs(cfg.tracks[0].volume - 0.05) < 1e-9);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 20.0) < 1e-9);
+    assert(cfg.tracks[0].has_cpu_threshold == 1);
     assert(fabs(cfg.volume - 0.05) < 1e-9);
+    assert(fabs(cfg.cpu_threshold - 20.0) < 1e-9);
     assert(fabs(cfg.interval_sec - 10.0) < 1e-9);
     assert(cfg.profile == SOUND_PROFILE_FAN);
     assert(cfg.adaptive_trans == 1);
     assert(cfg.quiet == 0);
+
+    /* Non-fan profiles default threshold to 0%, car defaults geared to 0% and fan to 20% */
+    char *args_cvt_def[] = {"cpu-sound", "-p", "cvt"};
+    assert(cli_parse_args(3, args_cvt_def, &cfg, NULL) == CLI_OK);
+    assert(cfg.profile == SOUND_PROFILE_CVT);
+    assert(fabs(cfg.cpu_threshold - 0.0) < 1e-9);
+
+    /* Explicit -t / --threshold per-track, global, and with car */
+    char *args_thresh_def[] = {"cpu-sound", "-t", "12.5%"};
+    assert(cli_parse_args(3, args_thresh_def, &cfg, NULL) == CLI_OK);
+    assert(cfg.profile == SOUND_PROFILE_FAN);
+    assert(fabs(cfg.cpu_threshold - 12.5) < 1e-9);
+
+    char *args_thresh_paired[] = {"cpu-sound", "-p", "fan", "-v", "0.1", "-t", "30", "-p", "geared", "--threshold", "15%"};
+    assert(cli_parse_args(11, args_thresh_paired, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(fabs(cfg.tracks[0].volume - 0.1) < 1e-9);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 30.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 15.0) < 1e-9);
+
+    char *args_thresh_global[] = {"cpu-sound", "-t", "18", "-p", "fan", "-p", "geared"};
+    assert(cli_parse_args(7, args_thresh_global, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 18.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 18.0) < 1e-9);
+
+    char *args_thresh_car[] = {"cpu-sound", "-p", "car", "-t", "25"};
+    assert(cli_parse_args(5, args_thresh_car, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 25.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 25.0) < 1e-9);
 
     /* Explicit --no-adaptive and --adaptive flags */
     char *args_no_adapt[] = {"cpu-sound", "-p", "geared", "--no-adaptive"};
@@ -311,7 +346,9 @@ static void test_cli_parsing(void) {
     assert(cli_parse_args(3, args_gf_default, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.05) < 1e-9);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 0.0) < 1e-9);
     assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.0125) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 20.0) < 1e-9);
 
     char *args_gf_trail_v[] = {"cpu-sound", "-p", "geared+fan", "-v", "0.2"};
     assert(cli_parse_args(5, args_gf_trail_v, &cfg, NULL) == CLI_OK);
@@ -379,6 +416,15 @@ static void test_cli_parsing(void) {
 
     char *args_bad_int[] = {"cpu-sound", "-i", "0"};
     assert(cli_parse_args(3, args_bad_int, &cfg, NULL) == CLI_ERROR);
+
+    char *args_bad_thresh1[] = {"cpu-sound", "-t", "-1"};
+    assert(cli_parse_args(3, args_bad_thresh1, &cfg, NULL) == CLI_ERROR);
+
+    char *args_bad_thresh2[] = {"cpu-sound", "-t", "105%"};
+    assert(cli_parse_args(3, args_bad_thresh2, &cfg, NULL) == CLI_ERROR);
+
+    char *args_bad_thresh3[] = {"cpu-sound", "-t", "20%%"};
+    assert(cli_parse_args(3, args_bad_thresh3, &cfg, NULL) == CLI_ERROR);
 
     char *args_pos[] = {"cpu-sound", "extra"};
     assert(cli_parse_args(2, args_pos, &cfg, NULL) == CLI_ERROR);
@@ -497,8 +543,8 @@ static void test_thermal_monitor_and_beep(void) {
 
 static void test_multi_profile_mixer(void) {
     SoundTrackConfig tracks[2] = {
-        { SOUND_PROFILE_FAN, 0.1 },
-        { SOUND_PROFILE_GEARED, 0.25 }
+        { .profile = SOUND_PROFILE_FAN, .volume = 0.1 },
+        { .profile = SOUND_PROFILE_GEARED, .volume = 0.25 }
     };
     EngineMixer mixer;
     assert(engine_mixer_init(&mixer, 44100.0, tracks, 2) == 0);
@@ -544,8 +590,8 @@ static void test_multi_profile_mixer(void) {
 
     /* All tracks muted (0.0) stays silent even with beep */
     SoundTrackConfig muted_tracks[2] = {
-        { SOUND_PROFILE_FAN, 0.0 },
-        { SOUND_PROFILE_CVT, 0.0 }
+        { .profile = SOUND_PROFILE_FAN, .volume = 0.0 },
+        { .profile = SOUND_PROFILE_CVT, .volume = 0.0 }
     };
     EngineMixer muted_mixer;
     assert(engine_mixer_init(&muted_mixer, 44100.0, muted_tracks, 2) == 0);
@@ -765,6 +811,140 @@ static void test_geared_adaptive_transmission(void) {
     assert(low_eco.current_rpm < 2250.0);
 }
 
+static void test_cpu_threshold(void) {
+    /* Default thresholds: fan = 20%, cvt/geared = 0% */
+    assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_FAN) - 20.0) < 1e-9);
+    assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_CVT) - 0.0) < 1e-9);
+    assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_GEARED) - 0.0) < 1e-9);
+
+    EngineSynth fan;
+    engine_synth_init(&fan, 44100.0, 0.5, SOUND_PROFILE_FAN);
+    assert(fabs(fan.cpu_threshold_pct - 20.0) < 1e-9);
+    assert(fan.output_active == 0);
+
+    /* At or below 20% CPU, fan treats 20% as 0% and stays silent */
+    float buf[4410];
+    engine_synth_set_cpu(&fan, 19.9);
+    assert(fan.output_active == 0);
+    for (int c = 0; c < 10; c++) {
+        engine_synth_render_f32(&fan, buf, 4410);
+        for (size_t i = 0; i < 4410; i++) {
+            assert(buf[i] == 0.0f);
+        }
+    }
+    engine_synth_set_cpu(&fan, 20.0);
+    assert(fan.output_active == 0);
+    engine_synth_render_f32(&fan, buf, 4410);
+    for (size_t i = 0; i < 4410; i++) {
+        assert(buf[i] == 0.0f);
+    }
+
+    /* Above 20%, sound scales smoothly from 0 without sudden jump */
+    engine_synth_set_cpu(&fan, 22.0);
+    assert(fan.output_active == 1);
+    for (int c = 0; c < 10; c++) {
+        engine_synth_render_f32(&fan, buf, 4410);
+    }
+    double rms_low = 0.0;
+    for (size_t i = 0; i < 4410; i++) {
+        rms_low += (double)buf[i] * (double)buf[i];
+    }
+    rms_low = sqrt(rms_low / 4410.0);
+    assert(rms_low > 0.002);
+
+    /* 60% CPU with 20% threshold maps to 50% scaled load; 100% maps to 100% */
+    engine_synth_set_cpu(&fan, 60.0);
+    for (int c = 0; c < 15; c++) {
+        engine_synth_render_f32(&fan, buf, 4410);
+    }
+    double rms_mid = 0.0;
+    for (size_t i = 0; i < 4410; i++) {
+        rms_mid += (double)buf[i] * (double)buf[i];
+    }
+    rms_mid = sqrt(rms_mid / 4410.0);
+    assert(rms_mid > rms_low * 2.0);
+    assert(fabs(fan.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_FAN, 0.5)) < 5.0);
+
+    engine_synth_set_cpu(&fan, 100.0);
+    for (int c = 0; c < 15; c++) {
+        engine_synth_render_f32(&fan, buf, 4410);
+    }
+    assert(fabs(fan.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_FAN, 1.0)) < 5.0);
+
+    /* Dropping back below 20% fades smoothly down to exact silence without sudden cutoff */
+    engine_synth_set_cpu(&fan, 10.0);
+    assert(fan.output_active == 0);
+    float prev_sample = 0.0f;
+    for (int c = 0; c < 30; c++) { /* 3.0s smooth glide down to 0 */
+        engine_synth_render_f32(&fan, buf, 4410);
+        for (size_t i = 0; i < 4410; i++) {
+            if (c > 0 || i > 0) {
+                assert(fabs(buf[i] - prev_sample) < 0.25f);
+            }
+            prev_sample = buf[i];
+        }
+    }
+    for (size_t i = 0; i < 4410; i++) {
+        assert(buf[i] == 0.0f);
+    }
+
+    /* Thermal beep still plays when CPU is below threshold */
+    engine_synth_trigger_beep(&fan);
+    engine_synth_render_f32(&fan, buf, 4410);
+    double rms_beep = 0.0;
+    for (size_t i = 0; i < 4410; i++) {
+        rms_beep += (double)buf[i] * (double)buf[i];
+    }
+    rms_beep = sqrt(rms_beep / 4410.0);
+    assert(rms_beep > 0.05);
+
+    /* Overriding fan threshold to 0% allows output at low CPU */
+    engine_synth_set_cpu_threshold(&fan, 0.0);
+    engine_synth_set_cpu(&fan, 5.0);
+    assert(fan.output_active == 1);
+    for (int c = 0; c < 5; c++) {
+        engine_synth_render_f32(&fan, buf, 4410);
+    }
+    double rms_zero_thresh = 0.0;
+    for (size_t i = 0; i < 4410; i++) {
+        rms_zero_thresh += (double)buf[i] * (double)buf[i];
+    }
+    assert(sqrt(rms_zero_thresh / 4410.0) > 0.01);
+
+    /* Raising threshold on geared profile gates it off below threshold */
+    EngineSynth geared;
+    engine_synth_init(&geared, 44100.0, 0.5, SOUND_PROFILE_GEARED);
+    assert(fabs(geared.cpu_threshold_pct - 0.0) < 1e-9);
+    assert(geared.output_active == 1);
+    engine_synth_set_cpu_threshold(&geared, 35.0);
+    engine_synth_set_cpu(&geared, 25.0);
+    assert(geared.output_active == 0);
+    for (int c = 0; c < 25; c++) {
+        engine_synth_render_f32(&geared, buf, 4410);
+    }
+    for (size_t i = 0; i < 4410; i++) {
+        assert(buf[i] == 0.0f);
+    }
+
+    /* EngineMixer respects per-track thresholds (defaults & overrides) */
+    SoundTrackConfig mix_tracks[2] = {
+        { .profile = SOUND_PROFILE_GEARED, .volume = 0.2 },
+        { .profile = SOUND_PROFILE_FAN, .volume = 0.2 }
+    };
+    EngineMixer mixer;
+    assert(engine_mixer_init(&mixer, 44100.0, mix_tracks, 2) == 0);
+    assert(fabs(mixer.tracks[0].cpu_threshold_pct - 0.0) < 1e-9);
+    assert(fabs(mixer.tracks[1].cpu_threshold_pct - 20.0) < 1e-9);
+
+    engine_mixer_set_cpu_state(&mixer, 10.0, 10.0);
+    assert(mixer.tracks[0].output_active == 1);
+    assert(mixer.tracks[1].output_active == 0);
+
+    engine_mixer_set_cpu_state(&mixer, 25.0, 25.0);
+    assert(mixer.tracks[0].output_active == 1);
+    assert(mixer.tracks[1].output_active == 1);
+}
+
 int main(void) {
     test_cpu_monitor_sliding_window();
     test_engine_synth_profiles();
@@ -773,6 +953,7 @@ int main(void) {
     test_multi_profile_mixer();
     test_adaptive_transmission_module();
     test_geared_adaptive_transmission();
+    test_cpu_threshold();
     printf("All tests passed!\n");
     return 0;
 }

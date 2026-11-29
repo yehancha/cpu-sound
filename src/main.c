@@ -53,6 +53,9 @@ static void print_header(const AppConfig *cfg) {
         printf("%s @ %.0f%%",
                sound_profile_name(cfg->tracks[i].profile),
                cfg->tracks[i].volume * 100.0);
+        if (cfg->tracks[i].cpu_threshold > 0.0) {
+            printf(" [%g-100%%]", cfg->tracks[i].cpu_threshold);
+        }
     }
     printf(") | Avg: %.1fs (Therm: %.1fs) | Press Ctrl+C to stop\n",
            cfg->interval_sec,
@@ -65,6 +68,10 @@ static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, ch
     buf[0] = '\0';
 
     if (cfg->num_tracks == 1) {
+        if (!audio_output_is_track_active(audio, 0)) {
+            snprintf(buf, buf_sz, "Off (<=%g%%)", cfg->tracks[0].cpu_threshold);
+            return;
+        }
         double rpm = audio_output_get_track_rpm(audio, 0);
         if (cfg->tracks[0].profile == SOUND_PROFILE_GEARED) {
             double sport = audio_output_get_track_sport_factor(audio, 0);
@@ -81,25 +88,29 @@ static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, ch
     }
 
     for (size_t i = 0; i < cfg->num_tracks && used + 1 < buf_sz; i++) {
-        double rpm = audio_output_get_track_rpm(audio, i);
         const char *name = short_profile_label(cfg->tracks[i].profile);
         int written = 0;
         if (i > 0) {
             written = snprintf(buf + used, buf_sz - used, " | ");
             if (written > 0) used += ((size_t)written < buf_sz - used) ? (size_t)written : (buf_sz - used - 1);
         }
-        if (cfg->tracks[i].profile == SOUND_PROFILE_GEARED) {
-            double sport = audio_output_get_track_sport_factor(audio, i);
-            int gear = audio_output_get_track_gear(audio, i);
-            if (sport >= 0.01) {
-                written = snprintf(buf + used, buf_sz - used, "%s:G%d(S%.0f%%)/%.0f",
-                                   name, gear, sport * 100.0, rpm);
-            } else {
-                written = snprintf(buf + used, buf_sz - used, "%s:G%d/%.0f",
-                                   name, gear, rpm);
-            }
+        if (!audio_output_is_track_active(audio, i)) {
+            written = snprintf(buf + used, buf_sz - used, "%s:Off", name);
         } else {
-            written = snprintf(buf + used, buf_sz - used, "%s:%.0f", name, rpm);
+            double rpm = audio_output_get_track_rpm(audio, i);
+            if (cfg->tracks[i].profile == SOUND_PROFILE_GEARED) {
+                double sport = audio_output_get_track_sport_factor(audio, i);
+                int gear = audio_output_get_track_gear(audio, i);
+                if (sport >= 0.01) {
+                    written = snprintf(buf + used, buf_sz - used, "%s:G%d(S%.0f%%)/%.0f",
+                                       name, gear, sport * 100.0, rpm);
+                } else {
+                    written = snprintf(buf + used, buf_sz - used, "%s:G%d/%.0f",
+                                       name, gear, rpm);
+                }
+            } else {
+                written = snprintf(buf + used, buf_sz - used, "%s:%.0f", name, rpm);
+            }
         }
         if (written > 0) used += ((size_t)written < buf_sz - used) ? (size_t)written : (buf_sz - used - 1);
     }

@@ -37,6 +37,9 @@ int audio_output_get_track_gear(AudioOutput *out, size_t track_idx);
 /* Returns the adaptive sport_factor [0.0, 1.0] for track_idx (0-based). */
 double audio_output_get_track_sport_factor(AudioOutput *out, size_t track_idx);
 
+/* Returns non-zero if track_idx (0-based) meets its CPU threshold and is outputting sound. */
+int audio_output_is_track_active(AudioOutput *out, size_t track_idx);
+
 /* Returns track 0's latest smoothed RPM. */
 double audio_output_get_rpm(AudioOutput *out);
 

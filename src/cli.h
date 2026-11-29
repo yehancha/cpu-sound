@@ -14,6 +14,7 @@ typedef struct {
     SoundTrackConfig tracks[MAX_MIXER_TRACKS];
     size_t num_tracks;
     double volume;         /* Convenience copy of tracks[0].volume */
+    double cpu_threshold;  /* Convenience copy of tracks[0].cpu_threshold */
     double interval_sec;
     SoundProfile profile;  /* Convenience copy of tracks[0].profile */
     int adaptive_trans;    /* Enable adaptive transmission for geared profile (default: 1) */
