@@ -303,7 +303,8 @@ static double geared_gear_rpm(int gear, double speed) {
     if (idx < 0) idx = 0;
     if (idx >= NUM_GEARS) idx = NUM_GEARS - 1;
     double shaped_speed = pow(clamp_d(speed, 0.0, 1.0), 1.20);
-    double rpm = ENGINE_IDLE_RPM + shaped_speed * GEAR_RATIOS[idx] * (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM);
+    double effective_ratio = GEAR_RATIOS[idx] / GEAR_RATIOS[NUM_GEARS - 1];
+    double rpm = ENGINE_IDLE_RPM + shaped_speed * effective_ratio * (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM);
     return clamp_d(rpm, ENGINE_IDLE_RPM, GEAR_MAX_OVERSPEED_RPM);
 }
 
