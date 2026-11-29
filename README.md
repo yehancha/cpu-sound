@@ -7,8 +7,8 @@ A lightweight, zero-dependency macOS terminal app written in C11 that turns your
 - **Real-time audio synthesis (no audio files required)**: Synthesizes sound on the fly at 44.1 kHz via macOS `AudioToolbox` (`AudioQueue`).
 - **Multiple sound profiles** (playable solo or layered together with independent volumes):
   - `fan` *(default)*: Continuous CPU cooling fan airflow whoosh with subtle 7-blade passing hum (`1200–5600 RPM`).
-  - `cvt`: Continuous CVT-style 4-cylinder engine purr with no gear shifts (`800–6500 RPM`).
-  - `geared`: 5-speed automatic transmission (`G1`–`G5`, `800–6500 RPM`). Gradual CPU increases produce relaxed, early upshifts, while sudden CPU spikes trigger kickdown downshifts and high-RPM shifts.
+  - `cvt`: Continuous CVT-style 4-cylinder engine purr with no gear shifts (`800–7000 RPM`).
+  - `geared`: 5-speed automatic transmission (`G1`–`G5`, `800–7000 RPM`). Gradual CPU increases produce relaxed, early upshifts, while sudden CPU spikes trigger kickdown downshifts and high-RPM shifts.
   - `car` *(alias for `geared+fan` / `geared-fan`)*: Layers `geared` at your chosen/default volume with `fan` at 0.25x that volume.
 - **Sliding-window CPU averaging**: Samples host CPU ticks every 100 ms via macOS Mach APIs (`host_processor_info`) and averages over a configurable time window (default: **10 seconds**).
 - **Thermal pressure alarm**: Monitors macOS thermal pressure (`com.apple.system.thermalpressurelevel`). Whenever thermal pressure rises above `Nominal`, it displays `[ALARM]` and plays a short warning beep once every 10 seconds (if volume > `0`).

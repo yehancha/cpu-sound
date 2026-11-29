@@ -9,6 +9,10 @@
 #endif
 
 #define NUM_GEARS 5
+#define ENGINE_IDLE_RPM 800.0
+#define ENGINE_REDLINE_RPM 7000.0
+#define GEAR_MAX_OVERSPEED_RPM 7300.0
+#define GEAR_REDLINE_BYPASS_RPM 6700.0
 #define GEAR_SHIFT_DURATION_SEC 0.20
 #define GEAR_SHIFT_COOLDOWN_REV_SEC 1.60
 
@@ -22,9 +26,9 @@ typedef struct {
 } ProfileSpec;
 
 static const ProfileSpec PROFILE_SPECS[] = {
-    { "cvt",    "CVT",       SOUND_PROFILE_CVT,     800.0, 6500.0, 0.85 },
+    { "cvt",    "CVT",       SOUND_PROFILE_CVT,     ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 0.85 },
     { "fan",    "CPU Fan",   SOUND_PROFILE_FAN,    1200.0, 5600.0, 0.85 },
-    { "geared", "Geared 5AT", SOUND_PROFILE_GEARED, 800.0, 6500.0, 1.00 }
+    { "geared", "Geared 5AT", SOUND_PROFILE_GEARED, ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 1.00 }
 };
 
 /* Overall drive ratios for 5-speed automatic transmission (Gear 1..5). */
@@ -246,7 +250,7 @@ static double synth_engine_combustion(
     const double two_pi = 2.0 * M_PI;
 
     /* Combine nonlinear RPM presence with load so 2000-3500 RPM sounds distinct from idle */
-    double rpm_norm = clamp_d((rpm - 800.0) / (6500.0 - 800.0), 0.0, 1.0);
+    double rpm_norm = clamp_d((rpm - ENGINE_IDLE_RPM) / (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM), 0.0, 1.0);
     double presence = clamp_d(0.62 * pow(rpm_norm, 0.55) + 0.38 * load, 0.0, 1.0);
 
     double noise_hz = 320.0 + 700.0 * presence;
@@ -299,8 +303,8 @@ static double geared_gear_rpm(int gear, double speed) {
     if (idx < 0) idx = 0;
     if (idx >= NUM_GEARS) idx = NUM_GEARS - 1;
     double shaped_speed = pow(clamp_d(speed, 0.0, 1.0), 1.20);
-    double rpm = 800.0 + shaped_speed * GEAR_RATIOS[idx] * (6500.0 - 800.0);
-    return clamp_d(rpm, 800.0, 6800.0);
+    double rpm = ENGINE_IDLE_RPM + shaped_speed * GEAR_RATIOS[idx] * (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM);
+    return clamp_d(rpm, ENGINE_IDLE_RPM, GEAR_MAX_OVERSPEED_RPM);
 }
 
 static double synth_geared_sample(EngineSynth *synth, double avg_load, double inst_load, double *out_cutoff_hz, double *out_level) {
@@ -354,7 +358,7 @@ static double synth_geared_sample(EngineSynth *synth, double avg_load, double in
 
     /* Progressive shift points in upper gears spread shifts cleanly,
      * biased upward by the pluggable adaptive module under high demand/temperature. */
-    double gear_bias = (double)(synth->current_gear - 1) * (95.0 - 15.0 * synth->sport_factor);
+    double gear_bias = (double)(synth->current_gear - 1) * (92.0 - 12.0 * synth->sport_factor);
     double base_up = 2000.0 + gear_bias + adapt.upshift_rpm_boost;
     double max_up = fmax(base_up, adapt.upshift_max_rpm);
     double thr_exp = (adapt.upshift_throttle_exp > 0.0) ? adapt.upshift_throttle_exp : 1.0;
@@ -381,7 +385,7 @@ static double synth_geared_sample(EngineSynth *synth, double avg_load, double in
          * unless near redline or stall. */
         int allow_up = want_up && (
             synth->shift_cooldown <= 0.0 ||
-            (synth->last_shift_dir == 1 && target_rpm >= 6200.0)
+            (synth->last_shift_dir == 1 && target_rpm >= GEAR_REDLINE_BYPASS_RPM)
         );
         int allow_down = want_down && (
             synth->shift_cooldown <= 0.0 ||
@@ -425,7 +429,7 @@ static double synth_geared_sample(EngineSynth *synth, double avg_load, double in
     }
     synth->current_rpm = effective_rpm;
 
-    double rpm_load = clamp_d((effective_rpm - 800.0) / (6500.0 - 800.0), 0.0, 1.0);
+    double rpm_load = clamp_d((effective_rpm - ENGINE_IDLE_RPM) / (ENGINE_REDLINE_RPM - ENGINE_IDLE_RPM), 0.0, 1.0);
     double acoustic_load = clamp_d(0.70 * rpm_load + 0.30 * throttle, 0.0, 1.0);
     double raw = synth_engine_combustion(synth, acoustic_load, effective_rpm, out_cutoff_hz, out_level);
     *out_level *= shift_dip;

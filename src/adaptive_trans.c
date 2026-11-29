@@ -64,8 +64,8 @@ void adaptive_trans_static_output(AdaptiveTransOutput *out) {
     out->sustained_load_weight = 0.06;
     out->upshift_rpm_boost = 0.0;
     out->downshift_rpm_boost = 0.0;
-    out->upshift_max_rpm = 5900.0;
-    out->upshift_throttle_exp = 0.564;
+    out->upshift_max_rpm = 6400.0;
+    out->upshift_throttle_exp = 0.607;
     out->throttle_release_tau = 2.20;
 }
 
@@ -146,10 +146,10 @@ void adaptive_trans_evaluate(void *ctx, const AdaptiveTransInput *in, AdaptiveTr
 
     /* Morph transmission schedule while keeping G5 reachable at 80C+ & 100% CPU */
     out->sustained_load_weight = 0.06 + 0.64 * s;
-    out->upshift_rpm_boost = 2100.0 * s;
+    out->upshift_rpm_boost = 2300.0 * s;
     out->downshift_rpm_boost = 1350.0 * s;
-    out->upshift_max_rpm = 5900.0 + 200.0 * s;
-    out->upshift_throttle_exp = 0.564 + (1.0 - 0.564) * s;
+    out->upshift_max_rpm = 6400.0 + 200.0 * s;
+    out->upshift_throttle_exp = 0.607 + (1.0 - 0.607) * s;
     out->throttle_release_tau = 2.20 + 1.80 * s;
 }
 

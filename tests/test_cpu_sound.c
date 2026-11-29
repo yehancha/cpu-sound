@@ -567,9 +567,9 @@ static void custom_full_sport_hook(void *ctx, const AdaptiveTransInput *in, Adap
     out->effective_temp_c = 100.0;
     out->source = ADAPTIVE_SRC_SENSOR;
     out->sustained_load_weight = 0.70;
-    out->upshift_rpm_boost = 2100.0;
+    out->upshift_rpm_boost = 2300.0;
     out->downshift_rpm_boost = 1350.0;
-    out->upshift_max_rpm = 6100.0;
+    out->upshift_max_rpm = 6600.0;
     out->upshift_throttle_exp = 1.0;
     out->throttle_release_tau = 4.0;
 }
@@ -616,7 +616,7 @@ static void test_adaptive_transmission_module(void) {
         adaptive_trans_evaluate(&at, &in, &out);
     }
     assert(fabs(out.sport_factor - 1.0) < 1e-4);
-    assert(out.upshift_max_rpm <= 6150.0);
+    assert(out.upshift_max_rpm <= 6650.0);
 
     /* Cooling back below 50C relaxes cleanly to Eco */
     in.temp_c = 44.0;
