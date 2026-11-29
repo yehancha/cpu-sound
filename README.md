@@ -9,7 +9,7 @@ A lightweight, zero-dependency macOS terminal app written in C11 that turns your
   - `fan` *(default)*: Continuous CPU cooling fan airflow whoosh with subtle 7-blade passing hum (`1200–5600 RPM`).
   - `cvt`: Continuous CVT-style 4-cylinder engine purr with no gear shifts (`800–6500 RPM`).
   - `geared`: 5-speed automatic transmission (`G1`–`G5`, `800–6500 RPM`). Gradual CPU increases produce relaxed, early upshifts, while sudden CPU spikes trigger kickdown downshifts and high-RPM shifts.
-  - `car` *(alias for `geared+fan` / `geared-fan`)*: Layers `geared` at your chosen/default volume with `fan` at half that volume.
+  - `car` *(alias for `geared+fan` / `geared-fan`)*: Layers `geared` at your chosen/default volume with `fan` at 0.25x that volume.
 - **Sliding-window CPU averaging**: Samples host CPU ticks every 100 ms via macOS Mach APIs (`host_processor_info`) and averages over a configurable time window (default: **10 seconds**).
 - **Thermal pressure alarm**: Monitors macOS thermal pressure (`com.apple.system.thermalpressurelevel`). Whenever thermal pressure rises above `Nominal`, it displays `[ALARM]` and plays a short warning beep once every 10 seconds (if volume > `0`).
 - **Live in-place terminal HUD**: Displays instantaneous CPU %, averaged CPU %, load bar, active profile RPM/gear, and thermal status on a self-updating line.
@@ -43,7 +43,7 @@ Usage: ./cpu-sound [OPTIONS]
 
 Options:
   -p, --profile <spec>     Sound profile: cvt, fan, geared, car, geared+fan (default: fan)
-                           car / geared+fan / geared-fan plays geared at vol and fan at 0.5x vol
+                           car / geared+fan / geared-fan plays geared at vol and fan at 0.25x vol
                            Repeat -p or use commas / :vol to layer sounds,
                            e.g. -p fan:0.1 -p geared:0.2 or -p fan -v 0.1 -p geared -v 0.2
   -v, --volume <level>     Volume from 0.0 to 1.0, or 0% to 100% (default: 0.05)

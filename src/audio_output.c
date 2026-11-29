@@ -14,8 +14,14 @@ struct AudioOutput {
     EngineMixer mixer;
     _Atomic double target_cpu_pct;
     _Atomic double inst_cpu_pct;
+    _Atomic double cpu_temp_c;
+    _Atomic int has_cpu_temp;
+    _Atomic double pressure_floor_c;
+    _Atomic int adaptive_enabled;
+    int last_adaptive_enabled;
     _Atomic double track_rpms[MAX_MIXER_TRACKS];
     _Atomic int track_gears[MAX_MIXER_TRACKS];
+    _Atomic double track_sport_factors[MAX_MIXER_TRACKS];
     _Atomic unsigned int beep_seq;
     unsigned int last_beep_seq;
     _Atomic int stopping;
@@ -33,6 +39,17 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
     double inst_cpu = atomic_load_explicit(&out->inst_cpu_pct, memory_order_relaxed);
     engine_mixer_set_cpu_state(&out->mixer, avg_cpu, inst_cpu);
 
+    double temp_c = atomic_load_explicit(&out->cpu_temp_c, memory_order_relaxed);
+    int has_temp = atomic_load_explicit(&out->has_cpu_temp, memory_order_relaxed);
+    double floor_c = atomic_load_explicit(&out->pressure_floor_c, memory_order_relaxed);
+    engine_mixer_set_thermal_state(&out->mixer, temp_c, has_temp, floor_c);
+
+    int adapt_en = atomic_load_explicit(&out->adaptive_enabled, memory_order_relaxed);
+    if (adapt_en != out->last_adaptive_enabled) {
+        out->last_adaptive_enabled = adapt_en;
+        engine_mixer_set_adaptive_enabled(&out->mixer, adapt_en);
+    }
+
     unsigned int seq = atomic_load_explicit(&out->beep_seq, memory_order_relaxed);
     if (seq != out->last_beep_seq) {
         out->last_beep_seq = seq;
@@ -46,6 +63,7 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
     for (size_t i = 0; i < out->mixer.num_tracks; i++) {
         atomic_store_explicit(&out->track_rpms[i], out->mixer.tracks[i].current_rpm, memory_order_relaxed);
         atomic_store_explicit(&out->track_gears[i], out->mixer.tracks[i].current_gear, memory_order_relaxed);
+        atomic_store_explicit(&out->track_sport_factors[i], out->mixer.tracks[i].sport_factor, memory_order_relaxed);
     }
 
     AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
@@ -65,11 +83,17 @@ AudioOutput *audio_output_start_tracks(double sample_rate,
 
     atomic_init(&out->target_cpu_pct, 0.0);
     atomic_init(&out->inst_cpu_pct, 0.0);
+    atomic_init(&out->cpu_temp_c, 38.0);
+    atomic_init(&out->has_cpu_temp, 0);
+    atomic_init(&out->pressure_floor_c, 0.0);
+    atomic_init(&out->adaptive_enabled, 1);
+    out->last_adaptive_enabled = 1;
     for (size_t i = 0; i < MAX_MIXER_TRACKS; i++) {
         double rpm = (i < out->mixer.num_tracks) ? out->mixer.tracks[i].current_rpm : 0.0;
         int gear = (i < out->mixer.num_tracks) ? out->mixer.tracks[i].current_gear : 1;
         atomic_init(&out->track_rpms[i], rpm);
         atomic_init(&out->track_gears[i], gear);
+        atomic_init(&out->track_sport_factors[i], 0.0);
     }
     atomic_init(&out->beep_seq, 0);
     out->last_beep_seq = 0;
@@ -135,6 +159,18 @@ void audio_output_set_cpu(AudioOutput *out, double cpu_pct) {
     audio_output_set_cpu_state(out, cpu_pct, cpu_pct);
 }
 
+void audio_output_set_thermal_state(AudioOutput *out, double temp_c, int has_temp, double pressure_floor_c) {
+    if (!out) return;
+    atomic_store_explicit(&out->cpu_temp_c, temp_c, memory_order_relaxed);
+    atomic_store_explicit(&out->has_cpu_temp, has_temp ? 1 : 0, memory_order_relaxed);
+    atomic_store_explicit(&out->pressure_floor_c, (pressure_floor_c > 0.0) ? pressure_floor_c : 0.0, memory_order_relaxed);
+}
+
+void audio_output_set_adaptive_enabled(AudioOutput *out, int enabled) {
+    if (!out) return;
+    atomic_store_explicit(&out->adaptive_enabled, enabled ? 1 : 0, memory_order_relaxed);
+}
+
 double audio_output_get_track_rpm(AudioOutput *out, size_t track_idx) {
     if (!out || track_idx >= out->mixer.num_tracks) return 0.0;
     return atomic_load_explicit(&out->track_rpms[track_idx], memory_order_relaxed);
@@ -143,6 +179,11 @@ double audio_output_get_track_rpm(AudioOutput *out, size_t track_idx) {
 int audio_output_get_track_gear(AudioOutput *out, size_t track_idx) {
     if (!out || track_idx >= out->mixer.num_tracks) return 1;
     return atomic_load_explicit(&out->track_gears[track_idx], memory_order_relaxed);
+}
+
+double audio_output_get_track_sport_factor(AudioOutput *out, size_t track_idx) {
+    if (!out || track_idx >= out->mixer.num_tracks) return 0.0;
+    return atomic_load_explicit(&out->track_sport_factors[track_idx], memory_order_relaxed);
 }
 
 double audio_output_get_rpm(AudioOutput *out) {

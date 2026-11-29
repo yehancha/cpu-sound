@@ -12,25 +12,14 @@ static double clamp_pct(double val) {
 }
 
 int cpu_monitor_init(CpuMonitor *mon, double window_seconds, int sample_interval_ms) {
-    if (!mon || window_seconds <= 0.0 || sample_interval_ms <= 0) {
+    if (!mon) {
         return -1;
     }
 
-    double samples_f = (window_seconds * 1000.0) / (double)sample_interval_ms;
-    size_t cap = (size_t)llround(samples_f);
-    if (cap < 1) {
-        cap = 1;
-    }
-
-    mon->samples = calloc(cap, sizeof(double));
-    if (!mon->samples) {
+    if (sliding_window_init(&mon->window, window_seconds, sample_interval_ms) != 0) {
         return -1;
     }
 
-    mon->capacity = cap;
-    mon->head = 0;
-    mon->count = 0;
-    mon->running_sum = 0.0;
     mon->prev_user = 0;
     mon->prev_system = 0;
     mon->prev_idle = 0;
@@ -41,42 +30,23 @@ int cpu_monitor_init(CpuMonitor *mon, double window_seconds, int sample_interval
 
 void cpu_monitor_destroy(CpuMonitor *mon) {
     if (!mon) return;
-    free(mon->samples);
-    mon->samples = NULL;
-    mon->capacity = 0;
-    mon->head = 0;
-    mon->count = 0;
-    mon->running_sum = 0.0;
+    sliding_window_destroy(&mon->window);
 }
 
 double cpu_monitor_push_sample(CpuMonitor *mon, double instant_pct) {
-    if (!mon || !mon->samples || mon->capacity == 0) {
+    if (!mon || !mon->window.samples || mon->window.capacity == 0) {
         return 0.0;
     }
 
     double clamped = clamp_pct(instant_pct);
-    if (mon->count == mon->capacity) {
-        mon->running_sum -= mon->samples[mon->head];
-    } else {
-        mon->count++;
-    }
-
-    mon->samples[mon->head] = clamped;
-    mon->running_sum += clamped;
-    mon->head = (mon->head + 1) % mon->capacity;
-
-    /* Guard against floating-point drift on long runs. */
-    if (mon->running_sum < 0.0) {
-        mon->running_sum = 0.0;
-    }
-    return cpu_monitor_average(mon);
+    return clamp_pct(sliding_window_push(&mon->window, clamped));
 }
 
 double cpu_monitor_average(const CpuMonitor *mon) {
-    if (!mon || mon->count == 0) {
+    if (!mon || mon->window.count == 0) {
         return 0.0;
     }
-    return clamp_pct(mon->running_sum / (double)mon->count);
+    return clamp_pct(sliding_window_average(&mon->window));
 }
 
 int cpu_monitor_sample(CpuMonitor *mon, double *instant_pct, double *avg_pct) {

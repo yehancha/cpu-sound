@@ -1,14 +1,12 @@
 #ifndef CPU_MONITOR_H
 #define CPU_MONITOR_H
 
+#include "sliding_window.h"
+
 #include <stddef.h>
 
 typedef struct {
-    double *samples;
-    size_t capacity;
-    size_t head;
-    size_t count;
-    double running_sum;
+    SlidingWindow window;
 
     unsigned long long prev_user;
     unsigned long long prev_system;

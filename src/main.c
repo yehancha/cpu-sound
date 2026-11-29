@@ -64,8 +64,13 @@ static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, ch
     if (cfg->num_tracks == 1) {
         double rpm = audio_output_get_track_rpm(audio, 0);
         if (cfg->tracks[0].profile == SOUND_PROFILE_GEARED) {
-            snprintf(buf, buf_sz, "G%d | %4.0f RPM",
-                     audio_output_get_track_gear(audio, 0), rpm);
+            double sport = audio_output_get_track_sport_factor(audio, 0);
+            int gear = audio_output_get_track_gear(audio, 0);
+            if (sport >= 0.01) {
+                snprintf(buf, buf_sz, "G%d(S%.0f%%) | %4.0f RPM", gear, sport * 100.0, rpm);
+            } else {
+                snprintf(buf, buf_sz, "G%d | %4.0f RPM", gear, rpm);
+            }
         } else {
             snprintf(buf, buf_sz, "%4.0f RPM", rpm);
         }
@@ -81,8 +86,15 @@ static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, ch
             if (written > 0) used += ((size_t)written < buf_sz - used) ? (size_t)written : (buf_sz - used - 1);
         }
         if (cfg->tracks[i].profile == SOUND_PROFILE_GEARED) {
-            written = snprintf(buf + used, buf_sz - used, "%s:G%d/%.0f",
-                               name, audio_output_get_track_gear(audio, i), rpm);
+            double sport = audio_output_get_track_sport_factor(audio, i);
+            int gear = audio_output_get_track_gear(audio, i);
+            if (sport >= 0.01) {
+                written = snprintf(buf + used, buf_sz - used, "%s:G%d(S%.0f%%)/%.0f",
+                                   name, gear, sport * 100.0, rpm);
+            } else {
+                written = snprintf(buf + used, buf_sz - used, "%s:G%d/%.0f",
+                                   name, gear, rpm);
+            }
         } else {
             written = snprintf(buf + used, buf_sz - used, "%s:%.0f", name, rpm);
         }
@@ -119,6 +131,7 @@ int main(int argc, char *argv[]) {
 
     ThermalMonitor thermal;
     thermal_monitor_init(&thermal, THERMAL_ALARM_INTERVAL_SEC);
+    thermal_monitor_set_window(&thermal, cfg.interval_sec, POLL_INTERVAL_MS);
 
     AudioOutput *audio = audio_output_start_tracks(SAMPLE_RATE_HZ, cfg.tracks, cfg.num_tracks);
     if (!audio) {
@@ -127,6 +140,13 @@ int main(int argc, char *argv[]) {
         cpu_monitor_destroy(&monitor);
         return 1;
     }
+    audio_output_set_adaptive_enabled(audio, cfg.adaptive_trans);
+
+    double inst_temp_c = 38.0;
+    double avg_temp_c = 38.0;
+    int has_temp = thermal_monitor_sample_temp_c(&thermal, &inst_temp_c, &avg_temp_c);
+    ThermalLevel init_therm = thermal_monitor_read(&thermal);
+    audio_output_set_thermal_state(audio, avg_temp_c, has_temp, thermal_level_floor_temp_c(init_therm));
 
     struct sigaction sa = {0};
     sa.sa_handler = handle_signal;
@@ -149,6 +169,8 @@ int main(int argc, char *argv[]) {
         }
 
         ThermalLevel therm = thermal_monitor_read(&thermal);
+        has_temp = thermal_monitor_sample_temp_c(&thermal, &inst_temp_c, &avg_temp_c);
+        audio_output_set_thermal_state(audio, avg_temp_c, has_temp, thermal_level_floor_temp_c(therm));
         if (thermal_monitor_tick(&thermal, therm, (double)POLL_INTERVAL_MS / 1000.0)) {
             audio_output_trigger_beep(audio);
         }
@@ -156,17 +178,24 @@ int main(int argc, char *argv[]) {
         if (!cfg.quiet) {
             char bar[STATUS_BAR_WIDTH + 1];
             char telemetry[256];
+            char therm_buf[64];
             char line[512];
             format_bar(avg_cpu, bar, STATUS_BAR_WIDTH);
             format_tracks_telemetry(&cfg, audio, telemetry, sizeof(telemetry));
             const char *therm_str = thermal_level_name(therm);
             const char *alarm_tag = thermal_level_is_normal(therm) ? "" : " [ALARM]";
+            if (has_temp) {
+                snprintf(therm_buf, sizeof(therm_buf), "%.1fC(avg %.1fC)/%s",
+                         inst_temp_c, avg_temp_c, therm_str);
+            } else {
+                snprintf(therm_buf, sizeof(therm_buf), "%s", therm_str);
+            }
 
             int len = snprintf(
                 line,
                 sizeof(line),
                 "CPU:%5.1f%% | Avg(%gs):%5.1f%% | [%s] | %s | Therm:%s%s",
-                inst_cpu, cfg.interval_sec, avg_cpu, bar, telemetry, therm_str, alarm_tag
+                inst_cpu, cfg.interval_sec, avg_cpu, bar, telemetry, therm_buf, alarm_tag
             );
             if (len < 0) len = 0;
             if ((size_t)len >= sizeof(line)) len = (int)sizeof(line) - 1;

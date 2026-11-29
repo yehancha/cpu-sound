@@ -1,6 +1,8 @@
 #ifndef THERMAL_MONITOR_H
 #define THERMAL_MONITOR_H
 
+#include "sliding_window.h"
+
 #define THERMAL_ALARM_INTERVAL_SEC 10.0
 
 typedef enum {
@@ -15,6 +17,9 @@ typedef enum {
 typedef struct {
     int notify_token;
     int has_token;
+    void *hid_client;
+    int has_temp_sensor;
+    SlidingWindow temp_window;
     double alarm_interval_sec;
     double cooldown_remaining_sec;
 } ThermalMonitor;
@@ -28,6 +33,28 @@ void thermal_monitor_destroy(ThermalMonitor *mon);
 
 /* Reads the current macOS thermal pressure level. */
 ThermalLevel thermal_monitor_read(const ThermalMonitor *mon);
+
+/* Reads the average CPU die temperature in Celsius via macOS IOHID sensors.
+ * Returns 1 if a valid hardware reading was stored into *out_temp_c, 0 if unavailable. */
+int thermal_monitor_read_temp_c(const ThermalMonitor *mon, double *out_temp_c);
+
+/* Configures the sliding window used by thermal_monitor_sample_temp_c()
+ * (matching the CPU monitor's window_seconds and sample_interval_ms). */
+int thermal_monitor_set_window(ThermalMonitor *mon, double window_seconds, int sample_interval_ms);
+
+/* Pushes a CPU temperature reading (C) into the sliding window and returns the moving average. */
+double thermal_monitor_push_temp_c(ThermalMonitor *mon, double temp_c);
+
+/* Returns the current sliding-window average CPU temperature (0.0 if empty). */
+double thermal_monitor_avg_temp_c(const ThermalMonitor *mon);
+
+/* Reads the live CPU die temperature, pushes it to the sliding window, and stores
+ * *out_inst_temp_c and *out_avg_temp_c (when non-NULL). Returns 1 on success, 0 if unavailable. */
+int thermal_monitor_sample_temp_c(ThermalMonitor *mon, double *out_inst_temp_c, double *out_avg_temp_c);
+
+/* Maps a discrete macOS ThermalLevel to a conservative temperature floor (C)
+ * for fallback use when numeric CPU temperature is unavailable. */
+double thermal_level_floor_temp_c(ThermalLevel level);
 
 /* Returns 1 if thermal pressure is normal (Nominal), 0 otherwise. */
 int thermal_level_is_normal(ThermalLevel level);

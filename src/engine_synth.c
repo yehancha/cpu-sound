@@ -120,6 +120,16 @@ void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, So
     synth->last_shift_dir = 0;
     synth->shift_start_rpm = synth->current_rpm;
 
+    synth->cpu_temp_c = 38.0;
+    synth->has_cpu_temp = 0;
+    synth->pressure_floor_c = 0.0;
+    synth->sport_factor = 0.0;
+    synth->effective_temp_c = 38.0;
+    synth->adaptive_source = ADAPTIVE_SRC_OFF;
+    adaptive_trans_init(&synth->default_adaptive, NULL);
+    synth->adaptive_hook = adaptive_trans_evaluate;
+    synth->adaptive_ctx = &synth->default_adaptive;
+
     synth->phase = 0.0;
     synth->sub_phase = 0.0;
     synth->lfo_phase = 0.0;
@@ -183,6 +193,41 @@ void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double i
 
 void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct) {
     engine_synth_set_cpu_state(synth, cpu_pct, cpu_pct);
+}
+
+void engine_synth_set_thermal_state(EngineSynth *synth, double temp_c, int has_temp, double pressure_floor_c) {
+    if (!synth) return;
+    synth->cpu_temp_c = temp_c;
+    synth->has_cpu_temp = has_temp ? 1 : 0;
+    synth->pressure_floor_c = (pressure_floor_c > 0.0) ? pressure_floor_c : 0.0;
+}
+
+void engine_synth_plug_adaptive(EngineSynth *synth, AdaptiveTransHookFn hook, void *ctx) {
+    if (!synth) return;
+    synth->adaptive_hook = hook;
+    synth->adaptive_ctx = hook ? ctx : NULL;
+    if (!hook) {
+        synth->sport_factor = 0.0;
+        synth->adaptive_source = ADAPTIVE_SRC_OFF;
+    }
+}
+
+void engine_synth_unplug_adaptive(EngineSynth *synth) {
+    engine_synth_plug_adaptive(synth, NULL, NULL);
+}
+
+void engine_synth_set_adaptive_enabled(EngineSynth *synth, int enabled) {
+    if (!synth) return;
+    adaptive_trans_set_enabled(&synth->default_adaptive, enabled);
+    if (enabled) {
+        if (!synth->adaptive_hook) {
+            synth->adaptive_hook = adaptive_trans_evaluate;
+            synth->adaptive_ctx = &synth->default_adaptive;
+        }
+    } else if (synth->adaptive_ctx == &synth->default_adaptive) {
+        synth->sport_factor = 0.0;
+        synth->adaptive_source = ADAPTIVE_SRC_OFF;
+    }
 }
 
 void engine_synth_set_volume(EngineSynth *synth, double volume) {
@@ -261,11 +306,30 @@ static double synth_geared_sample(EngineSynth *synth, double avg_load, double in
 
     /* 8% CPU deadzone prevents normal desktop micro-fluctuations from triggering kickdowns. */
     double delta_spike = fmax(0.0, synth->fast_load - synth->slow_load - 0.08);
-    double raw_throttle = clamp_d(delta_spike * 2.5 + 0.06 * avg_load, 0.0, 1.0);
 
-    /* Deliberate throttle attack (~180 ms) and gradual settle release (~2.2 s)
+    AdaptiveTransOutput adapt;
+    if (synth->adaptive_hook) {
+        AdaptiveTransInput adapt_in;
+        adapt_in.dt_sec = dt;
+        adapt_in.avg_load = avg_load;
+        adapt_in.inst_load = inst_load;
+        adapt_in.delta_spike = delta_spike;
+        adapt_in.temp_c = synth->cpu_temp_c;
+        adapt_in.has_temp = synth->has_cpu_temp;
+        adapt_in.pressure_floor_c = synth->pressure_floor_c;
+        synth->adaptive_hook(synth->adaptive_ctx, &adapt_in, &adapt);
+    } else {
+        adaptive_trans_static_output(&adapt);
+    }
+    synth->sport_factor = clamp_d(adapt.sport_factor, 0.0, 1.0);
+    synth->effective_temp_c = adapt.effective_temp_c;
+    synth->adaptive_source = adapt.source;
+
+    double raw_throttle = clamp_d(delta_spike * 2.5 + adapt.sustained_load_weight * avg_load, 0.0, 1.0);
+
+    /* Deliberate throttle attack (~180 ms) and adaptive release hold
      * so lifting off CPU load does not dump shift points and rush top gears. */
-    double thr_tau = (raw_throttle > synth->throttle) ? 0.18 : 2.20;
+    double thr_tau = (raw_throttle > synth->throttle) ? 0.18 : adapt.throttle_release_tau;
     double thr_alpha = 1.0 - exp(-dt / thr_tau);
     synth->throttle += thr_alpha * (raw_throttle - synth->throttle);
 
@@ -277,11 +341,13 @@ static double synth_geared_sample(EngineSynth *synth, double avg_load, double in
     double throttle = synth->throttle;
     double speed = synth->vehicle_speed;
 
-    /* Slightly progressive relaxed shift points in upper gears spread shifts cleanly:
-     * Relaxed: 2600 RPM (G1->2) up to 2850 RPM (G4->5); Spike: up to ~5900 RPM. */
+    /* Slightly progressive relaxed shift points in upper gears spread shifts cleanly,
+     * biased upward by the pluggable adaptive module under high demand/temperature. */
     double gear_bias = (double)(synth->current_gear - 1) * 80.0;
-    double upshift_rpm = (2600.0 + gear_bias) + (3300.0 - gear_bias) * throttle;
-    double downshift_rpm = 1200.0 + 2200.0 * throttle;
+    double base_up = 2600.0 + gear_bias + adapt.upshift_rpm_boost;
+    double max_up = fmax(base_up, adapt.upshift_max_rpm);
+    double upshift_rpm = base_up + (max_up - base_up) * throttle;
+    double downshift_rpm = fmin(1200.0 + 2200.0 * throttle + adapt.downshift_rpm_boost, 3750.0);
 
     double target_rpm = geared_gear_rpm(synth->current_gear, speed);
 
@@ -514,6 +580,20 @@ void engine_mixer_set_cpu_state(EngineMixer *mixer, double avg_cpu_pct, double i
     if (!mixer) return;
     for (size_t i = 0; i < mixer->num_tracks; i++) {
         engine_synth_set_cpu_state(&mixer->tracks[i], avg_cpu_pct, inst_cpu_pct);
+    }
+}
+
+void engine_mixer_set_thermal_state(EngineMixer *mixer, double temp_c, int has_temp, double pressure_floor_c) {
+    if (!mixer) return;
+    for (size_t i = 0; i < mixer->num_tracks; i++) {
+        engine_synth_set_thermal_state(&mixer->tracks[i], temp_c, has_temp, pressure_floor_c);
+    }
+}
+
+void engine_mixer_set_adaptive_enabled(EngineMixer *mixer, int enabled) {
+    if (!mixer) return;
+    for (size_t i = 0; i < mixer->num_tracks; i++) {
+        engine_synth_set_adaptive_enabled(&mixer->tracks[i], enabled);
     }
 }
 

@@ -16,6 +16,7 @@ typedef struct {
     double volume;         /* Convenience copy of tracks[0].volume */
     double interval_sec;
     SoundProfile profile;  /* Convenience copy of tracks[0].profile */
+    int adaptive_trans;    /* Enable adaptive transmission for geared profile (default: 1) */
     int quiet;
     int show_help;
 } AppConfig;

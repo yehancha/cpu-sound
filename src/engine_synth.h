@@ -1,6 +1,8 @@
 #ifndef ENGINE_SYNTH_H
 #define ENGINE_SYNTH_H
 
+#include "adaptive_trans.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -37,6 +39,17 @@ typedef struct {
     int last_shift_dir;     /* +1 upshift, -1 downshift, 0 none */
     double shift_start_rpm; /* RPM at start of gear shift */
 
+    /* Pluggable adaptive transmission state (used by SOUND_PROFILE_GEARED) */
+    double cpu_temp_c;
+    int has_cpu_temp;
+    double pressure_floor_c;
+    double sport_factor;
+    double effective_temp_c;
+    AdaptiveTransSource adaptive_source;
+    AdaptiveTrans default_adaptive;
+    AdaptiveTransHookFn adaptive_hook;
+    void *adaptive_ctx;
+
     double phase;           /* Primary oscillator phase [0, 2*PI) */
     double sub_phase;       /* Sub-harmonic / shaft phase [0, 2*PI) */
     double lfo_phase;       /* Subtle micro-variation phase */
@@ -70,6 +83,18 @@ void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double i
 /* Updates target CPU usage percentage [0.0, 100.0] (sets both avg and inst). */
 void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct);
 
+/* Updates CPU thermal state used by pluggable adaptive transmission. */
+void engine_synth_set_thermal_state(EngineSynth *synth, double temp_c, int has_temp, double pressure_floor_c);
+
+/* Plugs a custom adaptive transmission hook (or NULL to disable). */
+void engine_synth_plug_adaptive(EngineSynth *synth, AdaptiveTransHookFn hook, void *ctx);
+
+/* Unplugs adaptive transmission so geared mode uses static Eco shifting. */
+void engine_synth_unplug_adaptive(EngineSynth *synth);
+
+/* Enables or disables the built-in default adaptive transmission module. */
+void engine_synth_set_adaptive_enabled(EngineSynth *synth, int enabled);
+
 /* Updates master volume [0.0, 1.0]. */
 void engine_synth_set_volume(EngineSynth *synth, double volume);
 
@@ -101,6 +126,12 @@ int engine_mixer_init(EngineMixer *mixer, double sample_rate,
 
 /* Updates averaged and instantaneous CPU usage across all mixer tracks. */
 void engine_mixer_set_cpu_state(EngineMixer *mixer, double avg_cpu_pct, double inst_cpu_pct);
+
+/* Updates CPU thermal state across all mixer tracks. */
+void engine_mixer_set_thermal_state(EngineMixer *mixer, double temp_c, int has_temp, double pressure_floor_c);
+
+/* Enables or disables adaptive transmission across all mixer tracks. */
+void engine_mixer_set_adaptive_enabled(EngineMixer *mixer, int enabled);
 
 /* Triggers a single thermal alarm beep mixed over all active tracks. */
 void engine_mixer_trigger_beep(EngineMixer *mixer);

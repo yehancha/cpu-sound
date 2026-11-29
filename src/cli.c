@@ -126,7 +126,7 @@ static int parse_profile_spec(
             cfg->tracks[idx].profile = SOUND_PROFILE_GEARED;
             cfg->tracks[idx].volume = vol;
             cfg->tracks[idx + 1].profile = SOUND_PROFILE_FAN;
-            cfg->tracks[idx + 1].volume = vol * 0.5;
+            cfg->tracks[idx + 1].volume = vol * 0.25;
             cfg->num_tracks += 2;
             if (has_inline_vol) {
                 pending->count = 0;
@@ -134,7 +134,7 @@ static int parse_profile_spec(
                 pending->start_idx = idx;
                 pending->count = 2;
                 pending->scales[0] = 1.0;
-                pending->scales[1] = 0.5;
+                pending->scales[1] = 0.25;
             }
         } else {
             SoundProfile prof;
@@ -187,13 +187,14 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         "\n"
         "Options:\n"
         "  -p, --profile <spec>     Sound profile: cvt, fan, geared, car, geared+fan (default: %s)\n"
-        "                           car / geared+fan / geared-fan plays geared at vol and fan at 0.5x vol\n"
+        "                           car / geared+fan / geared-fan plays geared at vol and fan at 0.25x vol\n"
         "                           Repeat -p or use commas / :vol to layer sounds,\n"
         "                           e.g. -p fan:0.1 -p geared:0.2 or -p fan -v 0.1 -p geared -v 0.2\n"
         "  -v, --volume <level>     Volume from 0.0 to 1.0, or 0%% to 100%% (default: %.2f)\n"
         "                           Applies to the preceding -p profile or as default\n"
         "  -i, --interval <seconds> CPU usage averaging window in seconds, (0, 3600]\n"
         "                           (default: %.1f)\n"
+        "      --no-adaptive        Disable thermal adaptive transmission for geared profile\n"
         "  -q, --quiet              Disable live terminal status output\n"
         "  -h, --help               Show this help message and exit\n",
         name,
@@ -210,17 +211,25 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     cfg->volume = DEFAULT_VOLUME;
     cfg->interval_sec = DEFAULT_INTERVAL_SEC;
     cfg->profile = DEFAULT_PROFILE;
+    cfg->adaptive_trans = 1;
 
     double default_vol = DEFAULT_VOLUME;
     PendingTrackGroup pending = {0, 0, {1.0, 1.0}};
 
+    enum {
+        OPT_ADAPTIVE = 1000,
+        OPT_NO_ADAPTIVE = 1001
+    };
+
     static const struct option long_opts[] = {
-        {"profile",  required_argument, NULL, 'p'},
-        {"volume",   required_argument, NULL, 'v'},
-        {"interval", required_argument, NULL, 'i'},
-        {"quiet",    no_argument,       NULL, 'q'},
-        {"help",     no_argument,       NULL, 'h'},
-        {NULL,       0,                 NULL, 0}
+        {"profile",     required_argument, NULL, 'p'},
+        {"volume",      required_argument, NULL, 'v'},
+        {"interval",    required_argument, NULL, 'i'},
+        {"adaptive",    no_argument,       NULL, OPT_ADAPTIVE},
+        {"no-adaptive", no_argument,       NULL, OPT_NO_ADAPTIVE},
+        {"quiet",       no_argument,       NULL, 'q'},
+        {"help",        no_argument,       NULL, 'h'},
+        {NULL,          0,                 NULL, 0}
     };
 
     /* Reset getopt state so cli_parse_args can be called repeatedly in tests. */
@@ -267,6 +276,12 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
                 break;
             case 'q':
                 cfg->quiet = 1;
+                break;
+            case OPT_ADAPTIVE:
+                cfg->adaptive_trans = 1;
+                break;
+            case OPT_NO_ADAPTIVE:
+                cfg->adaptive_trans = 0;
                 break;
             case 'h':
                 cfg->show_help = 1;

@@ -1,3 +1,4 @@
+#include "adaptive_trans.h"
 #include "cli.h"
 #include "cpu_monitor.h"
 #include "engine_synth.h"
@@ -12,13 +13,13 @@ static void test_cpu_monitor_sliding_window(void) {
     CpuMonitor mon;
     /* 10.0s window at 100ms -> 100 samples */
     assert(cpu_monitor_init(&mon, 10.0, 100) == 0);
-    assert(mon.capacity == 100);
+    assert(mon.window.capacity == 100);
     assert(cpu_monitor_average(&mon) == 0.0);
     cpu_monitor_destroy(&mon);
 
     /* 1.0s window at 100ms -> 10 samples */
     assert(cpu_monitor_init(&mon, 1.0, 100) == 0);
-    assert(mon.capacity == 10);
+    assert(mon.window.capacity == 10);
 
     for (int i = 0; i < 5; i++) {
         cpu_monitor_push_sample(&mon, 40.0);
@@ -270,7 +271,17 @@ static void test_cli_parsing(void) {
     assert(fabs(cfg.volume - 0.05) < 1e-9);
     assert(fabs(cfg.interval_sec - 10.0) < 1e-9);
     assert(cfg.profile == SOUND_PROFILE_FAN);
+    assert(cfg.adaptive_trans == 1);
     assert(cfg.quiet == 0);
+
+    /* Explicit --no-adaptive and --adaptive flags */
+    char *args_no_adapt[] = {"cpu-sound", "-p", "geared", "--no-adaptive"};
+    assert(cli_parse_args(4, args_no_adapt, &cfg, NULL) == CLI_OK);
+    assert(cfg.adaptive_trans == 0);
+
+    char *args_adapt[] = {"cpu-sound", "-p", "geared", "--no-adaptive", "--adaptive"};
+    assert(cli_parse_args(5, args_adapt, &cfg, NULL) == CLI_OK);
+    assert(cfg.adaptive_trans == 1);
 
     /* Multiple profiles via paired -p / -v flags */
     char *args_paired[] = {"cpu-sound", "-p", "fan", "-v", "0.15", "-p", "geared", "-v", "0.35"};
@@ -300,31 +311,31 @@ static void test_cli_parsing(void) {
     assert(cli_parse_args(3, args_gf_default, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.05) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.025) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.0125) < 1e-9);
 
     char *args_gf_trail_v[] = {"cpu-sound", "-p", "geared+fan", "-v", "0.2"};
     assert(cli_parse_args(5, args_gf_trail_v, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.2) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.1) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.05) < 1e-9);
 
     char *args_gf_lead_v[] = {"cpu-sound", "-v", "0.3", "-p", "Geared-Fan"};
     assert(cli_parse_args(5, args_gf_lead_v, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.3) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.15) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.075) < 1e-9);
 
     char *args_gf_inline[] = {"cpu-sound", "-p", "geared+fan:40%"};
     assert(cli_parse_args(3, args_gf_inline, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.2) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.1) < 1e-9);
 
     char *args_car[] = {"cpu-sound", "-p", "car", "-v", "0.24"};
     assert(cli_parse_args(5, args_car, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.24) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.12) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.06) < 1e-9);
 
     /* Invalid inline / trailing comma / too many tracks */
     char *args_bad_inline[] = {"cpu-sound", "-p", "fan:1.5"};
@@ -404,6 +415,41 @@ static void test_thermal_monitor_and_beep(void) {
         assert(thermal_monitor_tick(&tm, THERMAL_MODERATE, 0.1) == 0);
     }
     assert(thermal_monitor_tick(&tm, THERMAL_MODERATE, 0.1) == 1);
+
+    /* Verify pressure floor mapping & optional hardware temp reading */
+    assert(thermal_level_floor_temp_c(THERMAL_NOMINAL) == 0.0);
+    assert(thermal_level_floor_temp_c(THERMAL_MODERATE) >= 65.0);
+    assert(thermal_level_floor_temp_c(THERMAL_HEAVY) >= 80.0);
+    assert(thermal_level_floor_temp_c(THERMAL_TRAPPING) >= 90.0);
+
+    double hw_temp = 0.0;
+    if (thermal_monitor_read_temp_c(&tm, &hw_temp)) {
+        assert(hw_temp >= 10.0 && hw_temp <= 130.0);
+    }
+
+    /* Thermal sliding window matches CPU average window behavior */
+    assert(thermal_monitor_set_window(&tm, 10.0, 100) == 0);
+    assert(tm.temp_window.capacity == 100);
+    for (int i = 0; i < 90; i++) { /* 9.0s at 45C */
+        thermal_monitor_push_temp_c(&tm, 45.0);
+    }
+    for (int i = 0; i < 10; i++) { /* 1.0s spike to 75C */
+        thermal_monitor_push_temp_c(&tm, 75.0);
+    }
+    /* Average over 10s window stays below 50C (48.0C) during brief 1s spike */
+    assert(fabs(thermal_monitor_avg_temp_c(&tm) - 48.0) < 1e-9);
+
+    /* Sustained 80C eventually raises window average well above 50C */
+    for (int i = 0; i < 100; i++) {
+        thermal_monitor_push_temp_c(&tm, 80.0);
+    }
+    assert(fabs(thermal_monitor_avg_temp_c(&tm) - 80.0) < 1e-9);
+
+    double inst_t = 0.0, avg_t = 0.0;
+    if (thermal_monitor_sample_temp_c(&tm, &inst_t, &avg_t)) {
+        assert(inst_t >= 10.0 && inst_t <= 130.0);
+        assert(avg_t >= 10.0 && avg_t <= 130.0);
+    }
 
     thermal_monitor_destroy(&tm);
 
@@ -512,12 +558,204 @@ static void test_multi_profile_mixer(void) {
     }
 }
 
+static void custom_full_sport_hook(void *ctx, const AdaptiveTransInput *in, AdaptiveTransOutput *out) {
+    (void)in;
+    int *calls = (int *)ctx;
+    if (calls) (*calls)++;
+    adaptive_trans_static_output(out);
+    out->sport_factor = 1.0;
+    out->effective_temp_c = 100.0;
+    out->source = ADAPTIVE_SRC_SENSOR;
+    out->sustained_load_weight = 0.70;
+    out->upshift_rpm_boost = 1500.0;
+    out->downshift_rpm_boost = 1350.0;
+    out->upshift_max_rpm = 6100.0;
+    out->throttle_release_tau = 4.0;
+}
+
+static void test_adaptive_transmission_module(void) {
+    AdaptiveTrans at;
+    adaptive_trans_init(&at, NULL);
+
+    AdaptiveTransInput in = {0};
+    AdaptiveTransOutput out;
+    in.dt_sec = 0.05;
+    in.avg_load = 0.50;
+    in.inst_load = 0.50;
+    in.temp_c = 45.0;
+    in.has_temp = 1;
+
+    /* Below 50C: strictly Eco behavior (sport_factor == 0.0) */
+    for (int i = 0; i < 100; i++) {
+        adaptive_trans_evaluate(&at, &in, &out);
+    }
+    assert(out.sport_factor == 0.0);
+    assert(out.source == ADAPTIVE_SRC_OFF);
+    assert(fabs(out.sustained_load_weight - 0.06) < 1e-9);
+    assert(out.upshift_rpm_boost == 0.0);
+
+    /* 75C: settles near 50% adaptive demand */
+    in.temp_c = 75.0;
+    for (int i = 0; i < 300; i++) {
+        adaptive_trans_evaluate(&at, &in, &out);
+    }
+    assert(out.source == ADAPTIVE_SRC_SENSOR);
+    assert(fabs(out.sport_factor - 0.50) < 0.03);
+    assert(out.upshift_rpm_boost > 700.0);
+    assert(out.downshift_rpm_boost > 600.0);
+
+    /* 110C (above 100C): clamps cleanly to 1.0 */
+    in.temp_c = 110.0;
+    for (int i = 0; i < 300; i++) {
+        adaptive_trans_evaluate(&at, &in, &out);
+    }
+    assert(fabs(out.sport_factor - 1.0) < 1e-4);
+    assert(out.upshift_max_rpm <= 6150.0);
+
+    /* Cooling back below 50C relaxes cleanly to Eco */
+    in.temp_c = 44.0;
+    for (int i = 0; i < 900; i++) { /* 45s cool-down */
+        adaptive_trans_evaluate(&at, &in, &out);
+    }
+    assert(out.sport_factor == 0.0);
+    assert(out.source == ADAPTIVE_SRC_OFF);
+
+    /* Fallback without hardware temp: sustained 90% load heats virtual RC model > 50C */
+    AdaptiveTrans fb;
+    adaptive_trans_init(&fb, NULL);
+    AdaptiveTransInput fb_in = {0};
+    fb_in.dt_sec = 0.1;
+    fb_in.avg_load = 0.90;
+    fb_in.inst_load = 0.90;
+    fb_in.has_temp = 0;
+    for (int i = 0; i < 500; i++) { /* 50s sustained load */
+        adaptive_trans_evaluate(&fb, &fb_in, &out);
+    }
+    assert(out.source == ADAPTIVE_SRC_FALLBACK);
+    assert(out.effective_temp_c > 75.0);
+    assert(out.sport_factor > 0.50);
+
+    /* Fallback OS thermal pressure floor activates immediately when pressure is Moderate/Heavy */
+    AdaptiveTrans pr;
+    adaptive_trans_init(&pr, NULL);
+    AdaptiveTransInput pr_in = {0};
+    pr_in.dt_sec = 0.1;
+    pr_in.avg_load = 0.35;
+    pr_in.inst_load = 0.35;
+    pr_in.has_temp = 0;
+    pr_in.pressure_floor_c = 85.0;
+    for (int i = 0; i < 120; i++) {
+        adaptive_trans_evaluate(&pr, &pr_in, &out);
+    }
+    assert(out.source == ADAPTIVE_SRC_FALLBACK);
+    assert(out.sport_factor > 0.60);
+
+    /* Disabling zeroes out modulation */
+    adaptive_trans_set_enabled(&pr, 0);
+    adaptive_trans_evaluate(&pr, &pr_in, &out);
+    assert(out.sport_factor == 0.0);
+    assert(out.source == ADAPTIVE_SRC_OFF);
+}
+
+static void test_geared_adaptive_transmission(void) {
+    float buf[2048];
+
+    /* 1. Steady 50% CPU below 50C (45C): efficient Eco mode reaches G5 at low RPM */
+    EngineSynth eco;
+    engine_synth_init(&eco, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_set_cpu_state(&eco, 50.0, 50.0);
+    engine_synth_set_thermal_state(&eco, 45.0, 1, 0.0);
+    for (int c = 0; c < 180; c++) { /* ~8.3s */
+        engine_synth_render_f32(&eco, buf, 2048);
+    }
+    assert(eco.sport_factor == 0.0);
+    assert(eco.current_gear == 5);
+    assert(eco.current_rpm < 3200.0);
+
+    /* 2. Steady 50% CPU at 80C: adaptive Sport mode holds G4 at higher RPM */
+    EngineSynth warm;
+    engine_synth_init(&warm, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_set_cpu_state(&warm, 50.0, 50.0);
+    engine_synth_set_thermal_state(&warm, 80.0, 1, 0.0);
+    for (int c = 0; c < 180; c++) {
+        engine_synth_render_f32(&warm, buf, 2048);
+    }
+    assert(warm.sport_factor > 0.55);
+    assert(warm.current_gear <= 4);
+    assert(warm.current_rpm > eco.current_rpm + 500.0);
+
+    /* 3. Steady 50% CPU at 100C: holds lower gear (G3) in power band with no hunting */
+    EngineSynth hot50;
+    engine_synth_init(&hot50, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_set_cpu_state(&hot50, 50.0, 50.0);
+    engine_synth_set_thermal_state(&hot50, 100.0, 1, 0.0);
+    for (int c = 0; c < 180; c++) {
+        engine_synth_render_f32(&hot50, buf, 2048);
+    }
+    assert(hot50.sport_factor > 0.95);
+    assert(hot50.current_gear <= 3);
+    assert(hot50.current_rpm > 4400.0);
+
+    /* Verify steady state does not hunt gears once settled at 100C / 50% */
+    int shifts = 0;
+    int prev_gear = hot50.current_gear;
+    for (int c = 0; c < 60; c++) {
+        engine_synth_render_f32(&hot50, buf, 2048);
+        if (hot50.current_gear != prev_gear) {
+            shifts++;
+            prev_gear = hot50.current_gear;
+        }
+    }
+    assert(shifts == 0);
+
+    /* 4. 100C and 100% CPU: G5 MUST still be reachable */
+    EngineSynth hot100;
+    engine_synth_init(&hot100, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_set_cpu_state(&hot100, 100.0, 100.0);
+    engine_synth_set_thermal_state(&hot100, 100.0, 1, 0.0);
+    for (int c = 0; c < 220; c++) { /* ~10.2s */
+        engine_synth_render_f32(&hot100, buf, 2048);
+    }
+    assert(hot100.sport_factor > 0.95);
+    assert(hot100.current_gear == 5);
+    assert(hot100.current_rpm > 5500.0);
+
+    /* 5. Unplugging the adaptive module reverts 100C / 50% CPU to Eco G5 cruising */
+    EngineSynth unplugged;
+    engine_synth_init(&unplugged, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_unplug_adaptive(&unplugged);
+    engine_synth_set_cpu_state(&unplugged, 50.0, 50.0);
+    engine_synth_set_thermal_state(&unplugged, 100.0, 1, 0.0);
+    for (int c = 0; c < 180; c++) {
+        engine_synth_render_f32(&unplugged, buf, 2048);
+    }
+    assert(unplugged.sport_factor == 0.0);
+    assert(unplugged.current_gear == 5);
+    assert(unplugged.current_rpm < 3200.0);
+
+    /* 6. Plugging a custom AdaptiveTransHookFn works seamlessly */
+    EngineSynth custom;
+    int hook_calls = 0;
+    engine_synth_init(&custom, 44100.0, 0.8, SOUND_PROFILE_GEARED);
+    engine_synth_plug_adaptive(&custom, custom_full_sport_hook, &hook_calls);
+    engine_synth_set_cpu_state(&custom, 50.0, 50.0);
+    engine_synth_set_thermal_state(&custom, 30.0, 1, 0.0);
+    for (int c = 0; c < 180; c++) {
+        engine_synth_render_f32(&custom, buf, 2048);
+    }
+    assert(hook_calls > 0);
+    assert(custom.sport_factor == 1.0);
+    assert(custom.current_gear <= 3);
+}
+
 int main(void) {
     test_cpu_monitor_sliding_window();
     test_engine_synth_profiles();
     test_cli_parsing();
     test_thermal_monitor_and_beep();
     test_multi_profile_mixer();
+    test_adaptive_transmission_module();
+    test_geared_adaptive_transmission();
     printf("All tests passed!\n");
     return 0;
 }
