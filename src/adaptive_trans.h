@@ -75,6 +75,11 @@ void adaptive_trans_set_enabled(AdaptiveTrans *at, int enabled);
 /* Fills out with static (Eco) baseline parameters (sport_factor = 0.0). */
 void adaptive_trans_static_output(AdaptiveTransOutput *out);
 
+/* Advances the fallback virtual RC thermal model by dt_sec toward
+ * virt_ambient_c + virt_delta_max_c * avg_load^1.1 and returns the new temperature (C).
+ * Uses adaptive_trans_default_config() when cfg is NULL. */
+double adaptive_trans_virtual_temp_step(const AdaptiveTransConfig *cfg, double cur_c, double avg_load, double dt_sec);
+
 /* Evaluates one step of adaptive transmission state (matches AdaptiveTransHookFn). */
 void adaptive_trans_evaluate(void *ctx, const AdaptiveTransInput *in, AdaptiveTransOutput *out);
 

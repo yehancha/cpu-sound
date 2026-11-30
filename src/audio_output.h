@@ -25,6 +25,9 @@ void audio_output_set_cpu(AudioOutput *out, double cpu_pct);
 /* Updates CPU temperature and thermal pressure floor for adaptive transmission. */
 void audio_output_set_thermal_state(AudioOutput *out, double temp_c, int has_temp, double pressure_floor_c);
 
+/* Updates the CPU temperature (C) driving temperature-based (fan) tracks. */
+void audio_output_set_fan_temp(AudioOutput *out, double temp_c);
+
 /* Enables or disables adaptive transmission on the running audio stream. */
 void audio_output_set_adaptive_enabled(AudioOutput *out, int enabled);
 
@@ -37,7 +40,7 @@ int audio_output_get_track_gear(AudioOutput *out, size_t track_idx);
 /* Returns the adaptive sport_factor [0.0, 1.0] for track_idx (0-based). */
 double audio_output_get_track_sport_factor(AudioOutput *out, size_t track_idx);
 
-/* Returns non-zero if track_idx (0-based) meets its CPU threshold and is outputting sound. */
+/* Returns non-zero if track_idx (0-based) meets its lower threshold and is outputting sound. */
 int audio_output_is_track_active(AudioOutput *out, size_t track_idx);
 
 /* Returns track 0's latest smoothed RPM. */

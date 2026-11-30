@@ -69,6 +69,18 @@ void adaptive_trans_static_output(AdaptiveTransOutput *out) {
     out->throttle_release_tau = 2.20;
 }
 
+double adaptive_trans_virtual_temp_step(const AdaptiveTransConfig *cfg, double cur_c, double avg_load, double dt_sec) {
+    AdaptiveTransConfig defaults;
+    if (!cfg) {
+        defaults = adaptive_trans_default_config();
+        cfg = &defaults;
+    }
+    double load = clamp_d(avg_load, 0.0, 1.0);
+    double target = cfg->virt_ambient_c + cfg->virt_delta_max_c * pow(load, 1.10);
+    double tau = (target > cur_c) ? cfg->virt_heat_tau_sec : cfg->virt_cool_tau_sec;
+    return ema_step(cur_c, target, (dt_sec > 0.0) ? dt_sec : 0.0, tau);
+}
+
 void adaptive_trans_evaluate(void *ctx, const AdaptiveTransInput *in, AdaptiveTransOutput *out) {
     adaptive_trans_static_output(out);
     if (!ctx || !in || !out) return;
@@ -84,12 +96,7 @@ void adaptive_trans_evaluate(void *ctx, const AdaptiveTransInput *in, AdaptiveTr
     double delta_spike = clamp_d(in->delta_spike, 0.0, 1.0);
 
     /* Update fallback virtual RC thermal model from CPU load */
-    double virt_target = at->cfg.virt_ambient_c +
-                         at->cfg.virt_delta_max_c * pow(avg_load, 1.10);
-    double virt_tau = (virt_target > at->virtual_temp_c)
-        ? at->cfg.virt_heat_tau_sec
-        : at->cfg.virt_cool_tau_sec;
-    at->virtual_temp_c = ema_step(at->virtual_temp_c, virt_target, dt, virt_tau);
+    at->virtual_temp_c = adaptive_trans_virtual_temp_step(&at->cfg, at->virtual_temp_c, avg_load, dt);
 
     /* Update burst/kickdown aggression memory (used when hardware temp is absent) */
     double agg_target = (delta_spike > 0.05) ? clamp_d(delta_spike * 2.0, 0.0, 1.0) : 0.0;

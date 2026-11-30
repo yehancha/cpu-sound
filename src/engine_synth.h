@@ -10,14 +10,15 @@
 
 typedef enum {
     SOUND_PROFILE_CVT = 0,
-    SOUND_PROFILE_FAN = 1,
-    SOUND_PROFILE_GEARED = 2
+    SOUND_PROFILE_EV = 1,
+    SOUND_PROFILE_GEARED = 2,
+    SOUND_PROFILE_FAN = 3     /* Same sound as EV, driven by CPU temperature (C) */
 } SoundProfile;
 
 typedef struct {
     SoundProfile profile;
     double volume;
-    double cpu_threshold;     /* Minimum CPU % [0.0, 100.0] to output sound */
+    double cpu_threshold;     /* Lower threshold [0.0, 100.0] to output sound: CPU % (or C for fan) */
     int has_cpu_threshold;    /* Non-zero if cpu_threshold is set; 0 uses profile default */
 } SoundTrackConfig;
 
@@ -25,11 +26,11 @@ typedef struct {
     double sample_rate;
     double volume;          /* Master gain [0.0, 1.0] */
     SoundProfile profile;   /* Active synthesis profile */
-    double cpu_threshold_pct; /* Lower CPU % threshold [0.0, 100.0] to start sound output */
+    double cpu_threshold_pct; /* Lower threshold [0.0, 100.0] to start output (CPU %, or C for fan) */
     double gate_gain;       /* Smooth output gate gain [0.0, 1.0] for threshold fade-in/out */
-    int output_active;      /* Non-zero when CPU meets cpu_threshold_pct */
-    double target_cpu_pct;  /* Averaged CPU load [0.0, 100.0] */
-    double inst_cpu_pct;    /* Instantaneous CPU load [0.0, 100.0] */
+    int output_active;      /* Non-zero when the driver input meets cpu_threshold_pct */
+    double target_cpu_pct;  /* Averaged driver input [0.0, 100.0]: CPU % (or CPU temp C for fan) */
+    double inst_cpu_pct;    /* Instantaneous driver input [0.0, 100.0] */
     double smoothed_load;   /* Smoothed normalized load [0.0, 1.0] */
     double current_rpm;     /* Current simulated RPM */
 
@@ -73,13 +74,17 @@ typedef struct {
     double beep_phase;
 } EngineSynth;
 
-/* Parses a profile name ("cvt", "fan", "geared") into out_profile. Returns 0 on success. */
+/* Parses a profile name ("cvt", "ev", "geared", "fan") into out_profile. Returns 0 on success. */
 int sound_profile_from_str(const char *name, SoundProfile *out_profile);
 
 /* Returns the human-readable name for a SoundProfile. */
 const char *sound_profile_name(SoundProfile profile);
 
-/* Returns the default lower CPU % threshold to start sound output for a SoundProfile. */
+/* Returns non-zero if the profile is driven by CPU temperature (C) instead of CPU usage (%). */
+int sound_profile_is_temp_driven(SoundProfile profile);
+
+/* Returns the default lower threshold to start sound output for a SoundProfile
+ * (CPU % for usage-driven profiles, C for temperature-driven profiles). */
 double engine_synth_default_threshold(SoundProfile profile);
 
 /* Initializes the synthesizer at the given sample rate, volume [0.0, 1.0], and profile. */
@@ -93,6 +98,10 @@ void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double i
 
 /* Updates target CPU usage percentage [0.0, 100.0] (sets both avg and inst). */
 void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct);
+
+/* Updates the CPU temperature (C) driving a temperature-driven (fan) synth.
+ * [threshold, 100 C] maps to [0, 100%] load; values above 100 C clamp to full load. */
+void engine_synth_set_temp(EngineSynth *synth, double temp_c);
 
 /* Updates CPU thermal state used by pluggable adaptive transmission. */
 void engine_synth_set_thermal_state(EngineSynth *synth, double temp_c, int has_temp, double pressure_floor_c);
@@ -135,8 +144,11 @@ typedef struct {
 int engine_mixer_init(EngineMixer *mixer, double sample_rate,
                       const SoundTrackConfig *tracks, size_t num_tracks);
 
-/* Updates averaged and instantaneous CPU usage across all mixer tracks. */
+/* Updates averaged and instantaneous CPU usage across all CPU-usage-driven mixer tracks. */
 void engine_mixer_set_cpu_state(EngineMixer *mixer, double avg_cpu_pct, double inst_cpu_pct);
+
+/* Updates the CPU temperature (C) across all temperature-driven (fan) mixer tracks. */
+void engine_mixer_set_fan_temp(EngineMixer *mixer, double temp_c);
 
 /* Updates CPU thermal state across all mixer tracks. */
 void engine_mixer_set_thermal_state(EngineMixer *mixer, double temp_c, int has_temp, double pressure_floor_c);

@@ -8,7 +8,7 @@
 
 #define DEFAULT_VOLUME 0.05
 #define DEFAULT_INTERVAL_SEC 10.0
-#define DEFAULT_PROFILE SOUND_PROFILE_FAN
+#define DEFAULT_PROFILE SOUND_PROFILE_EV
 
 typedef struct {
     SoundTrackConfig tracks[MAX_MIXER_TRACKS];

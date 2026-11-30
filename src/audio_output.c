@@ -17,6 +17,7 @@ struct AudioOutput {
     _Atomic double cpu_temp_c;
     _Atomic int has_cpu_temp;
     _Atomic double pressure_floor_c;
+    _Atomic double fan_temp_c;
     _Atomic int adaptive_enabled;
     int last_adaptive_enabled;
     _Atomic double track_rpms[MAX_MIXER_TRACKS];
@@ -44,6 +45,7 @@ static void audio_queue_callback(void *user_data, AudioQueueRef queue, AudioQueu
     int has_temp = atomic_load_explicit(&out->has_cpu_temp, memory_order_relaxed);
     double floor_c = atomic_load_explicit(&out->pressure_floor_c, memory_order_relaxed);
     engine_mixer_set_thermal_state(&out->mixer, temp_c, has_temp, floor_c);
+    engine_mixer_set_fan_temp(&out->mixer, atomic_load_explicit(&out->fan_temp_c, memory_order_relaxed));
 
     int adapt_en = atomic_load_explicit(&out->adaptive_enabled, memory_order_relaxed);
     if (adapt_en != out->last_adaptive_enabled) {
@@ -88,6 +90,7 @@ AudioOutput *audio_output_start_tracks(double sample_rate,
     atomic_init(&out->cpu_temp_c, 38.0);
     atomic_init(&out->has_cpu_temp, 0);
     atomic_init(&out->pressure_floor_c, 0.0);
+    atomic_init(&out->fan_temp_c, 0.0);
     atomic_init(&out->adaptive_enabled, 1);
     out->last_adaptive_enabled = 1;
     for (size_t i = 0; i < MAX_MIXER_TRACKS; i++) {
@@ -168,6 +171,11 @@ void audio_output_set_thermal_state(AudioOutput *out, double temp_c, int has_tem
     atomic_store_explicit(&out->cpu_temp_c, temp_c, memory_order_relaxed);
     atomic_store_explicit(&out->has_cpu_temp, has_temp ? 1 : 0, memory_order_relaxed);
     atomic_store_explicit(&out->pressure_floor_c, (pressure_floor_c > 0.0) ? pressure_floor_c : 0.0, memory_order_relaxed);
+}
+
+void audio_output_set_fan_temp(AudioOutput *out, double temp_c) {
+    if (!out) return;
+    atomic_store_explicit(&out->fan_temp_c, temp_c, memory_order_relaxed);
 }
 
 void audio_output_set_adaptive_enabled(AudioOutput *out, int enabled) {

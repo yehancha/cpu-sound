@@ -60,8 +60,40 @@ static int parse_volume_value(const char *str, double *out_val) {
     return parse_bounded_number(str, 0.0, 1.0, 0.01, out_val);
 }
 
-static int parse_threshold_value(const char *str, double *out_val) {
-    return parse_bounded_number(str, 0.0, 100.0, 1.0, out_val);
+typedef enum {
+    THRESH_UNIT_NONE = 0,    /* Bare number: CPU % for usage profiles, C for fan */
+    THRESH_UNIT_PCT = 1,     /* "%" suffix: CPU usage profiles only */
+    THRESH_UNIT_CELSIUS = 2  /* "C" suffix: temperature-driven (fan) profiles only */
+} ThresholdUnit;
+
+static int parse_threshold_value(const char *str, double *out_val, ThresholdUnit *out_unit) {
+    if (!str || str[0] == '\0') return -1;
+
+    size_t len = strlen(str);
+    char last = str[len - 1];
+    if (last == 'C' || last == 'c') {
+        char buf[64];
+        if (len < 2 || len >= sizeof(buf)) return -1;
+        memcpy(buf, str, len - 1);
+        buf[len - 1] = '\0';
+        if (strchr(buf, '%')) return -1;
+        if (parse_bounded_number(buf, 0.0, 100.0, 1.0, out_val) != 0) return -1;
+        *out_unit = THRESH_UNIT_CELSIUS;
+        return 0;
+    }
+
+    if (parse_bounded_number(str, 0.0, 100.0, 1.0, out_val) != 0) return -1;
+    *out_unit = (last == '%') ? THRESH_UNIT_PCT : THRESH_UNIT_NONE;
+    return 0;
+}
+
+/* Default threshold for a newly added track: an earlier global -t applies only to
+ * CPU-usage profiles; temperature-driven (fan) tracks keep their own default in C. */
+static double track_default_threshold(SoundProfile prof, int has_default_thresh, double default_thresh) {
+    if (has_default_thresh && !sound_profile_is_temp_driven(prof)) {
+        return default_thresh;
+    }
+    return engine_synth_default_threshold(prof);
 }
 
 static int parse_interval_value(const char *str, double *out_val) {
@@ -134,7 +166,7 @@ static int parse_profile_spec(
             has_inline_vol = 1;
         }
 
-        if (str_eq_ci(item, "geared+fan") || str_eq_ci(item, "geared-fan") || str_eq_ci(item, "car")) {
+        if (str_eq_ci(item, "geared+ev") || str_eq_ci(item, "geared-ev") || str_eq_ci(item, "car")) {
             if (cfg->num_tracks + 2 > MAX_MIXER_TRACKS) {
                 if (err_stream) {
                     fprintf(err_stream, "Error: too many sound profiles (max %d)\n", MAX_MIXER_TRACKS);
@@ -144,15 +176,13 @@ static int parse_profile_spec(
             size_t idx = cfg->num_tracks;
             cfg->tracks[idx].profile = SOUND_PROFILE_GEARED;
             cfg->tracks[idx].volume = vol;
-            cfg->tracks[idx].cpu_threshold = has_default_thresh
-                ? default_thresh
-                : engine_synth_default_threshold(SOUND_PROFILE_GEARED);
+            cfg->tracks[idx].cpu_threshold =
+                track_default_threshold(SOUND_PROFILE_GEARED, has_default_thresh, default_thresh);
             cfg->tracks[idx].has_cpu_threshold = 1;
-            cfg->tracks[idx + 1].profile = SOUND_PROFILE_FAN;
+            cfg->tracks[idx + 1].profile = SOUND_PROFILE_EV;
             cfg->tracks[idx + 1].volume = vol * 0.25;
-            cfg->tracks[idx + 1].cpu_threshold = has_default_thresh
-                ? default_thresh
-                : engine_synth_default_threshold(SOUND_PROFILE_FAN);
+            cfg->tracks[idx + 1].cpu_threshold =
+                track_default_threshold(SOUND_PROFILE_EV, has_default_thresh, default_thresh);
             cfg->tracks[idx + 1].has_cpu_threshold = 1;
             cfg->num_tracks += 2;
             if (has_inline_vol) {
@@ -168,7 +198,7 @@ static int parse_profile_spec(
             if (sound_profile_from_str(item, &prof) != 0) {
                 if (err_stream) {
                     fprintf(err_stream,
-                            "Error: unknown profile '%s' (expected 'cvt', 'fan', 'geared', or 'car')\n",
+                            "Error: unknown profile '%s' (expected 'cvt', 'ev', 'geared', 'fan', or 'car')\n",
                             item);
                 }
                 return -1;
@@ -182,9 +212,7 @@ static int parse_profile_spec(
             size_t idx = cfg->num_tracks++;
             cfg->tracks[idx].profile = prof;
             cfg->tracks[idx].volume = vol;
-            cfg->tracks[idx].cpu_threshold = has_default_thresh
-                ? default_thresh
-                : engine_synth_default_threshold(prof);
+            cfg->tracks[idx].cpu_threshold = track_default_threshold(prof, has_default_thresh, default_thresh);
             cfg->tracks[idx].has_cpu_threshold = 1;
             if (has_inline_vol) {
                 pending->count = 0;
@@ -216,28 +244,32 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         out_stream,
         "Usage: %s [OPTIONS]\n"
         "\n"
-        "Plays one or more continuous engine/fan sounds modulated by CPU usage.\n"
+        "Plays one or more continuous engine/EV/fan sounds modulated by CPU usage or temperature.\n"
         "\n"
         "Options:\n"
-        "  -p, --profile <spec>     Sound profile: cvt, fan, geared, car, geared+fan (default: %s)\n"
-        "                           car / geared+fan / geared-fan plays geared at vol and fan at 0.25x vol\n"
+        "  -p, --profile <spec>     Sound profile: cvt, ev, geared, fan, car, geared+ev (default: %s)\n"
+        "                           fan sounds like ev but follows CPU temperature instead of usage\n"
+        "                           car / geared+ev / geared-ev plays geared at vol and ev at 0.25x vol\n"
         "                           Repeat -p or use commas / :vol to layer sounds,\n"
-        "                           e.g. -p fan:0.1 -p geared:0.2 or -p fan -v 0.1 -p geared -v 0.2\n"
+        "                           e.g. -p ev:0.1 -p geared:0.2 or -p ev -v 0.1 -p geared -v 0.2\n"
         "  -v, --volume <level>     Volume from 0.0 to 1.0, or 0%% to 100%% (default: %.2f)\n"
         "                           Applies to the preceding -p profile or as default\n"
         "  -t, --threshold <pct>    Lower CPU %% acting as 0%% (scales [pct, 100%%] -> [0, 100%%])\n"
-        "                           (default: %.0f%% for fan, %.0f%% for others)\n"
-        "                           Applies to the preceding -p profile or as default\n"
+        "                           (default: %.0f%% for ev, %.0f%% for others)\n"
+        "                           For fan: lower CPU temp in C, e.g. 60 or 60C (scales [t, 100C] -> [0, 100%%])\n"
+        "                           (default: %.0fC)\n"
+        "                           Applies to the preceding -p profile, or as default for CPU profiles\n"
         "  -i, --interval <seconds> CPU usage averaging window in seconds, (0, 3600]\n"
         "                           (default: %.1f)\n"
         "      --no-adaptive        Disable thermal adaptive transmission for geared profile\n"
         "  -q, --quiet              Disable live terminal status output\n"
         "  -h, --help               Show this help message and exit\n",
         name,
-        "fan",
+        "ev",
         DEFAULT_VOLUME,
-        engine_synth_default_threshold(SOUND_PROFILE_FAN),
+        engine_synth_default_threshold(SOUND_PROFILE_EV),
         engine_synth_default_threshold(SOUND_PROFILE_CVT),
+        engine_synth_default_threshold(SOUND_PROFILE_FAN),
         DEFAULT_INTERVAL_SEC
     );
 }
@@ -309,20 +341,42 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
             }
             case 't': {
                 double thresh = 0.0;
-                if (parse_threshold_value(optarg, &thresh) != 0) {
+                ThresholdUnit unit = THRESH_UNIT_NONE;
+                if (parse_threshold_value(optarg, &thresh, &unit) != 0) {
                     if (err_stream) {
                         fprintf(err_stream,
-                                "Error: invalid threshold '%s' (expected 0-100 or 0%%-100%%)\n",
+                                "Error: invalid threshold '%s' (expected 0-100, 0%%-100%%, or 0C-100C for fan)\n",
                                 optarg);
                     }
                     return CLI_ERROR;
                 }
                 if (pending.thresh_count > 0) {
                     for (size_t i = 0; i < pending.thresh_count; i++) {
+                        SoundProfile prof = cfg->tracks[pending.thresh_start_idx + i].profile;
+                        int is_temp = sound_profile_is_temp_driven(prof);
+                        if ((is_temp && unit == THRESH_UNIT_PCT) || (!is_temp && unit == THRESH_UNIT_CELSIUS)) {
+                            if (err_stream) {
+                                fprintf(err_stream,
+                                        is_temp
+                                            ? "Error: threshold '%s' for %s must be a temperature in C (e.g. 60 or 60C)\n"
+                                            : "Error: threshold '%s' for %s must be a CPU %% (e.g. 20 or 20%%)\n",
+                                        optarg, sound_profile_name(prof));
+                            }
+                            return CLI_ERROR;
+                        }
+                    }
+                    for (size_t i = 0; i < pending.thresh_count; i++) {
                         cfg->tracks[pending.thresh_start_idx + i].cpu_threshold = thresh;
                         cfg->tracks[pending.thresh_start_idx + i].has_cpu_threshold = 1;
                     }
                     pending.thresh_count = 0;
+                } else if (unit == THRESH_UNIT_CELSIUS) {
+                    if (err_stream) {
+                        fprintf(err_stream,
+                                "Error: temperature threshold '%s' must follow a fan profile (e.g. -p fan -t %s)\n",
+                                optarg, optarg);
+                    }
+                    return CLI_ERROR;
                 } else {
                     has_default_thresh = 1;
                     default_thresh = thresh;
@@ -374,9 +428,7 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
     if (cfg->num_tracks == 0) {
         cfg->tracks[0].profile = DEFAULT_PROFILE;
         cfg->tracks[0].volume = default_vol;
-        cfg->tracks[0].cpu_threshold = has_default_thresh
-            ? default_thresh
-            : engine_synth_default_threshold(DEFAULT_PROFILE);
+        cfg->tracks[0].cpu_threshold = track_default_threshold(DEFAULT_PROFILE, has_default_thresh, default_thresh);
         cfg->tracks[0].has_cpu_threshold = 1;
         cfg->num_tracks = 1;
     }

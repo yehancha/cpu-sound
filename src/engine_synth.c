@@ -28,8 +28,10 @@ typedef struct {
 
 static const ProfileSpec PROFILE_SPECS[] = {
     { "cvt",    "CVT",        SOUND_PROFILE_CVT,     ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 0.85,  0.0 },
-    { "fan",    "CPU Fan",    SOUND_PROFILE_FAN,     1200.0,          5600.0,             0.85, 20.0 },
-    { "geared", "Geared 5AT", SOUND_PROFILE_GEARED,  ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 1.00,  0.0 }
+    { "ev",     "EV",         SOUND_PROFILE_EV,      1200.0,          5600.0,             0.85, 20.0 },
+    { "geared", "Geared 5AT", SOUND_PROFILE_GEARED,  ENGINE_IDLE_RPM, ENGINE_REDLINE_RPM, 1.00,  0.0 },
+    /* Same airflow sound as EV, driven by CPU temperature; default threshold is 50 C */
+    { "fan",    "CPU Fan",    SOUND_PROFILE_FAN,     1200.0,          5600.0,             0.85, 50.0 }
 };
 
 /* Overall drive ratios for 5-speed automatic transmission (Gear 1..5). */
@@ -69,6 +71,10 @@ int sound_profile_from_str(const char *name, SoundProfile *out_profile) {
 
 const char *sound_profile_name(SoundProfile profile) {
     return get_profile_spec(profile)->display_name;
+}
+
+int sound_profile_is_temp_driven(SoundProfile profile) {
+    return profile == SOUND_PROFILE_FAN;
 }
 
 double engine_synth_default_threshold(SoundProfile profile) {
@@ -129,7 +135,7 @@ void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, So
     if (!synth) return;
     synth->sample_rate = (sample_rate > 0.0) ? sample_rate : 44100.0;
     synth->volume = clamp_d(volume, 0.0, 1.0);
-    if (profile == SOUND_PROFILE_FAN || profile == SOUND_PROFILE_GEARED) {
+    if (profile == SOUND_PROFILE_EV || profile == SOUND_PROFILE_GEARED || profile == SOUND_PROFILE_FAN) {
         synth->profile = profile;
     } else {
         synth->profile = SOUND_PROFILE_CVT;
@@ -235,6 +241,11 @@ void engine_synth_set_cpu_state(EngineSynth *synth, double avg_cpu_pct, double i
 
 void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct) {
     engine_synth_set_cpu_state(synth, cpu_pct, cpu_pct);
+}
+
+void engine_synth_set_temp(EngineSynth *synth, double temp_c) {
+    /* Temperature in C shares the [0, 100] driver scale: [threshold, 100 C] -> [0, 1] load. */
+    engine_synth_set_cpu_state(synth, temp_c, temp_c);
 }
 
 void engine_synth_set_thermal_state(EngineSynth *synth, double temp_c, int has_temp, double pressure_floor_c) {
@@ -475,7 +486,7 @@ static double synth_geared_sample(EngineSynth *synth, double avg_load, double in
     return raw;
 }
 
-static double synth_fan_sample(EngineSynth *synth, double load, double rpm) {
+static double synth_ev_sample(EngineSynth *synth, double load, double rpm) {
     const double sr = synth->sample_rate;
     const double two_pi = 2.0 * M_PI;
 
@@ -568,10 +579,10 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
         }
 
         double filtered = 0.0;
-        if (synth->profile == SOUND_PROFILE_FAN) {
+        if (synth->profile == SOUND_PROFILE_EV || synth->profile == SOUND_PROFILE_FAN) {
             double rpm = engine_synth_load_to_rpm(synth->profile, load);
             synth->current_rpm = rpm;
-            filtered = synth_fan_sample(synth, load, rpm);
+            filtered = synth_ev_sample(synth, load, rpm);
         } else {
             double cutoff_hz = 500.0;
             double level = 0.5;
@@ -656,7 +667,16 @@ int engine_mixer_init(EngineMixer *mixer, double sample_rate,
 void engine_mixer_set_cpu_state(EngineMixer *mixer, double avg_cpu_pct, double inst_cpu_pct) {
     if (!mixer) return;
     for (size_t i = 0; i < mixer->num_tracks; i++) {
+        if (sound_profile_is_temp_driven(mixer->tracks[i].profile)) continue;
         engine_synth_set_cpu_state(&mixer->tracks[i], avg_cpu_pct, inst_cpu_pct);
+    }
+}
+
+void engine_mixer_set_fan_temp(EngineMixer *mixer, double temp_c) {
+    if (!mixer) return;
+    for (size_t i = 0; i < mixer->num_tracks; i++) {
+        if (!sound_profile_is_temp_driven(mixer->tracks[i].profile)) continue;
+        engine_synth_set_temp(&mixer->tracks[i], temp_c);
     }
 }
 

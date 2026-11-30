@@ -1,6 +1,7 @@
 #include "audio_output.h"
 #include "cli.h"
 #include "cpu_monitor.h"
+#include "fan_temp.h"
 #include "thermal_monitor.h"
 
 #include <signal.h>
@@ -40,8 +41,9 @@ static int get_terminal_cols(void) {
 static const char *short_profile_label(SoundProfile profile) {
     switch (profile) {
         case SOUND_PROFILE_CVT:    return "CVT";
-        case SOUND_PROFILE_FAN:    return "Fan";
+        case SOUND_PROFILE_EV:     return "EV";
         case SOUND_PROFILE_GEARED: return "Geared";
+        case SOUND_PROFILE_FAN:    return "Fan";
         default:                   return "Sound";
     }
 }
@@ -53,7 +55,9 @@ static void print_header(const AppConfig *cfg) {
         printf("%s @ %.0f%%",
                sound_profile_name(cfg->tracks[i].profile),
                cfg->tracks[i].volume * 100.0);
-        if (cfg->tracks[i].cpu_threshold > 0.0) {
+        if (sound_profile_is_temp_driven(cfg->tracks[i].profile)) {
+            printf(" [%g-100C]", cfg->tracks[i].cpu_threshold);
+        } else if (cfg->tracks[i].cpu_threshold > 0.0) {
             printf(" [%g-100%%]", cfg->tracks[i].cpu_threshold);
         }
     }
@@ -63,17 +67,27 @@ static void print_header(const AppConfig *cfg) {
     fflush(stdout);
 }
 
-static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, char *buf, size_t buf_sz) {
+static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, const FanTemp *fan,
+                                    char *buf, size_t buf_sz) {
     size_t used = 0;
     buf[0] = '\0';
+    /* "~" marks a fan temperature estimated from CPU load / thermal pressure (no sensor). */
+    const char *est = fan->estimated ? "~" : "";
 
     if (cfg->num_tracks == 1) {
+        int is_fan = sound_profile_is_temp_driven(cfg->tracks[0].profile);
         if (!audio_output_is_track_active(audio, 0)) {
-            snprintf(buf, buf_sz, "Off (<=%g%%)", cfg->tracks[0].cpu_threshold);
+            if (is_fan) {
+                snprintf(buf, buf_sz, "Off (%s%.1fC <= %gC)", est, fan->temp_c, cfg->tracks[0].cpu_threshold);
+            } else {
+                snprintf(buf, buf_sz, "Off (<=%g%%)", cfg->tracks[0].cpu_threshold);
+            }
             return;
         }
         double rpm = audio_output_get_track_rpm(audio, 0);
-        if (cfg->tracks[0].profile == SOUND_PROFILE_GEARED) {
+        if (is_fan) {
+            snprintf(buf, buf_sz, "%4.0f RPM @ %s%.1fC", rpm, est, fan->temp_c);
+        } else if (cfg->tracks[0].profile == SOUND_PROFILE_GEARED) {
             double sport = audio_output_get_track_sport_factor(audio, 0);
             int gear = audio_output_get_track_gear(audio, 0);
             if (sport >= 0.01) {
@@ -89,12 +103,20 @@ static void format_tracks_telemetry(const AppConfig *cfg, AudioOutput *audio, ch
 
     for (size_t i = 0; i < cfg->num_tracks && used + 1 < buf_sz; i++) {
         const char *name = short_profile_label(cfg->tracks[i].profile);
+        int is_fan = sound_profile_is_temp_driven(cfg->tracks[i].profile);
         int written = 0;
         if (i > 0) {
             written = snprintf(buf + used, buf_sz - used, " | ");
             if (written > 0) used += ((size_t)written < buf_sz - used) ? (size_t)written : (buf_sz - used - 1);
         }
-        if (!audio_output_is_track_active(audio, i)) {
+        if (is_fan) {
+            if (!audio_output_is_track_active(audio, i)) {
+                written = snprintf(buf + used, buf_sz - used, "%s%s:Off(%.0fC)", name, est, fan->temp_c);
+            } else {
+                written = snprintf(buf + used, buf_sz - used, "%s%s:%.0f(%.0fC)",
+                                   name, est, audio_output_get_track_rpm(audio, i), fan->temp_c);
+            }
+        } else if (!audio_output_is_track_active(audio, i)) {
             written = snprintf(buf + used, buf_sz - used, "%s:Off", name);
         } else {
             double rpm = audio_output_get_track_rpm(audio, i);
@@ -147,6 +169,10 @@ int main(int argc, char *argv[]) {
     thermal_monitor_init(&thermal, THERMAL_ALARM_INTERVAL_SEC);
     thermal_monitor_set_window(&thermal, cfg.interval_sec * THERMAL_WINDOW_MULTIPLIER, POLL_INTERVAL_MS);
 
+    /* Fan profile uses ThermalMonitor's averaged CPU temperature (with load/pressure fallback). */
+    FanTemp fan_temp;
+    fan_temp_init(&fan_temp);
+
     AudioOutput *audio = audio_output_start_tracks(SAMPLE_RATE_HZ, cfg.tracks, cfg.num_tracks);
     if (!audio) {
         fprintf(stderr, "Error: failed to start macOS audio output\n");
@@ -161,6 +187,8 @@ int main(int argc, char *argv[]) {
     int has_temp = thermal_monitor_sample_temp_c(&thermal, &inst_temp_c, &avg_temp_c);
     ThermalLevel init_therm = thermal_monitor_read(&thermal);
     audio_output_set_thermal_state(audio, avg_temp_c, has_temp, thermal_level_floor_temp_c(init_therm));
+    audio_output_set_fan_temp(audio, fan_temp_update(&fan_temp, has_temp, avg_temp_c, avg_cpu,
+                                                     thermal_level_floor_temp_c(init_therm), 0.0));
 
     struct sigaction sa = {0};
     sa.sa_handler = handle_signal;
@@ -185,6 +213,9 @@ int main(int argc, char *argv[]) {
         ThermalLevel therm = thermal_monitor_read(&thermal);
         has_temp = thermal_monitor_sample_temp_c(&thermal, &inst_temp_c, &avg_temp_c);
         audio_output_set_thermal_state(audio, avg_temp_c, has_temp, thermal_level_floor_temp_c(therm));
+        audio_output_set_fan_temp(audio, fan_temp_update(&fan_temp, has_temp, avg_temp_c, avg_cpu,
+                                                         thermal_level_floor_temp_c(therm),
+                                                         (double)POLL_INTERVAL_MS / 1000.0));
         if (thermal_monitor_tick(&thermal, therm, (double)POLL_INTERVAL_MS / 1000.0)) {
             audio_output_trigger_beep(audio);
         }
@@ -195,7 +226,7 @@ int main(int argc, char *argv[]) {
             char therm_buf[64];
             char line[512];
             format_bar(avg_cpu, bar, STATUS_BAR_WIDTH);
-            format_tracks_telemetry(&cfg, audio, telemetry, sizeof(telemetry));
+            format_tracks_telemetry(&cfg, audio, &fan_temp, telemetry, sizeof(telemetry));
             const char *therm_str = thermal_level_name(therm);
             const char *alarm_tag = thermal_level_is_normal(therm) ? "" : " [ALARM]";
             if (has_temp) {

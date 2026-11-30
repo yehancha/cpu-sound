@@ -2,6 +2,7 @@
 #include "cli.h"
 #include "cpu_monitor.h"
 #include "engine_synth.h"
+#include "fan_temp.h"
 #include "thermal_monitor.h"
 
 #include <assert.h>
@@ -88,7 +89,9 @@ static void verify_profile_synthesis(SoundProfile profile) {
     EngineSynth synth_low, synth_high;
     engine_synth_init(&synth_low, 44100.0, 0.8, profile);
     engine_synth_init(&synth_high, 44100.0, 0.8, profile);
-    double low_cpu = (profile == SOUND_PROFILE_FAN) ? 35.0 : 5.0;
+    double low_cpu = (profile == SOUND_PROFILE_EV) ? 35.0
+                   : (profile == SOUND_PROFILE_FAN) ? 65.0 /* C, above 50C default */
+                   : 5.0;
     engine_synth_set_cpu(&synth_low, low_cpu);
     engine_synth_set_cpu(&synth_high, 90.0);
 
@@ -250,12 +253,12 @@ static void test_geared_automatic_transmission(void) {
 static void test_engine_synth_profiles(void) {
     SoundProfile prof;
     assert(sound_profile_from_str("cvt", &prof) == 0 && prof == SOUND_PROFILE_CVT);
-    assert(sound_profile_from_str("Fan", &prof) == 0 && prof == SOUND_PROFILE_FAN);
+    assert(sound_profile_from_str("EV", &prof) == 0 && prof == SOUND_PROFILE_EV);
     assert(sound_profile_from_str("Geared", &prof) == 0 && prof == SOUND_PROFILE_GEARED);
     assert(sound_profile_from_str("unknown", &prof) != 0);
 
     verify_profile_synthesis(SOUND_PROFILE_CVT);
-    verify_profile_synthesis(SOUND_PROFILE_FAN);
+    verify_profile_synthesis(SOUND_PROFILE_EV);
     verify_profile_synthesis(SOUND_PROFILE_GEARED);
     test_geared_automatic_transmission();
 }
@@ -268,17 +271,17 @@ static void test_cli_parsing(void) {
     assert(cli_parse_args(1, args_default, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 1);
     assert(fabs(cfg.tracks[0].volume - 0.05) < 1e-9);
-    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_EV);
     assert(fabs(cfg.tracks[0].cpu_threshold - 20.0) < 1e-9);
     assert(cfg.tracks[0].has_cpu_threshold == 1);
     assert(fabs(cfg.volume - 0.05) < 1e-9);
     assert(fabs(cfg.cpu_threshold - 20.0) < 1e-9);
     assert(fabs(cfg.interval_sec - 10.0) < 1e-9);
-    assert(cfg.profile == SOUND_PROFILE_FAN);
+    assert(cfg.profile == SOUND_PROFILE_EV);
     assert(cfg.adaptive_trans == 1);
     assert(cfg.quiet == 0);
 
-    /* Non-fan profiles default threshold to 0%, car defaults geared to 0% and fan to 20% */
+    /* Non-EV profiles default threshold to 0%, car defaults geared to 0% and ev to 20% */
     char *args_cvt_def[] = {"cpu-sound", "-p", "cvt"};
     assert(cli_parse_args(3, args_cvt_def, &cfg, NULL) == CLI_OK);
     assert(cfg.profile == SOUND_PROFILE_CVT);
@@ -287,17 +290,17 @@ static void test_cli_parsing(void) {
     /* Explicit -t / --threshold per-track, global, and with car */
     char *args_thresh_def[] = {"cpu-sound", "-t", "12.5%"};
     assert(cli_parse_args(3, args_thresh_def, &cfg, NULL) == CLI_OK);
-    assert(cfg.profile == SOUND_PROFILE_FAN);
+    assert(cfg.profile == SOUND_PROFILE_EV);
     assert(fabs(cfg.cpu_threshold - 12.5) < 1e-9);
 
-    char *args_thresh_paired[] = {"cpu-sound", "-p", "fan", "-v", "0.1", "-t", "30", "-p", "geared", "--threshold", "15%"};
+    char *args_thresh_paired[] = {"cpu-sound", "-p", "ev", "-v", "0.1", "-t", "30", "-p", "geared", "--threshold", "15%"};
     assert(cli_parse_args(11, args_thresh_paired, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(fabs(cfg.tracks[0].volume - 0.1) < 1e-9);
     assert(fabs(cfg.tracks[0].cpu_threshold - 30.0) < 1e-9);
     assert(fabs(cfg.tracks[1].cpu_threshold - 15.0) < 1e-9);
 
-    char *args_thresh_global[] = {"cpu-sound", "-t", "18", "-p", "fan", "-p", "geared"};
+    char *args_thresh_global[] = {"cpu-sound", "-t", "18", "-p", "ev", "-p", "geared"};
     assert(cli_parse_args(7, args_thresh_global, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(fabs(cfg.tracks[0].cpu_threshold - 18.0) < 1e-9);
@@ -319,69 +322,69 @@ static void test_cli_parsing(void) {
     assert(cfg.adaptive_trans == 1);
 
     /* Multiple profiles via paired -p / -v flags */
-    char *args_paired[] = {"cpu-sound", "-p", "fan", "-v", "0.15", "-p", "geared", "-v", "0.35"};
+    char *args_paired[] = {"cpu-sound", "-p", "ev", "-v", "0.15", "-p", "geared", "-v", "0.35"};
     assert(cli_parse_args(9, args_paired, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
-    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[0].volume - 0.15) < 1e-9);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[0].volume - 0.15) < 1e-9);
     assert(cfg.tracks[1].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[1].volume - 0.35) < 1e-9);
 
     /* Multiple profiles via inline :vol and comma-separated =pct */
-    char *args_inline[] = {"cpu-sound", "-p", "fan:0.1,geared=25%,cvt:0.05", "-i", "12"};
+    char *args_inline[] = {"cpu-sound", "-p", "ev:0.1,geared=25%,cvt:0.05", "-i", "12"};
     assert(cli_parse_args(5, args_inline, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 3);
-    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[0].volume - 0.1) < 1e-9);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[0].volume - 0.1) < 1e-9);
     assert(cfg.tracks[1].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[1].volume - 0.25) < 1e-9);
     assert(cfg.tracks[2].profile == SOUND_PROFILE_CVT && fabs(cfg.tracks[2].volume - 0.05) < 1e-9);
     assert(fabs(cfg.interval_sec - 12.0) < 1e-9);
 
     /* Global -v before -p applies to profiles without explicit volume */
-    char *args_global_v[] = {"cpu-sound", "-v", "0.4", "-p", "fan", "-p", "cvt:0.2"};
+    char *args_global_v[] = {"cpu-sound", "-v", "0.4", "-p", "ev", "-p", "cvt:0.2"};
     assert(cli_parse_args(7, args_global_v, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
-    assert(cfg.tracks[0].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
     assert(cfg.tracks[1].profile == SOUND_PROFILE_CVT && fabs(cfg.tracks[1].volume - 0.2) < 1e-9);
 
-    /* Combined geared+fan alias: default volume, trailing -v, leading -v, and inline :vol */
-    char *args_gf_default[] = {"cpu-sound", "-p", "geared+fan"};
+    /* Combined geared+ev alias: default volume, trailing -v, leading -v, and inline :vol */
+    char *args_gf_default[] = {"cpu-sound", "-p", "geared+ev"};
     assert(cli_parse_args(3, args_gf_default, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.05) < 1e-9);
     assert(fabs(cfg.tracks[0].cpu_threshold - 0.0) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.0125) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[1].volume - 0.0125) < 1e-9);
     assert(fabs(cfg.tracks[1].cpu_threshold - 20.0) < 1e-9);
 
-    char *args_gf_trail_v[] = {"cpu-sound", "-p", "geared+fan", "-v", "0.2"};
+    char *args_gf_trail_v[] = {"cpu-sound", "-p", "geared+ev", "-v", "0.2"};
     assert(cli_parse_args(5, args_gf_trail_v, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.2) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.05) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[1].volume - 0.05) < 1e-9);
 
-    char *args_gf_lead_v[] = {"cpu-sound", "-v", "0.3", "-p", "Geared-Fan"};
+    char *args_gf_lead_v[] = {"cpu-sound", "-v", "0.3", "-p", "Geared-EV"};
     assert(cli_parse_args(5, args_gf_lead_v, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.3) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.075) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[1].volume - 0.075) < 1e-9);
 
-    char *args_gf_inline[] = {"cpu-sound", "-p", "geared+fan:40%"};
+    char *args_gf_inline[] = {"cpu-sound", "-p", "geared+ev:40%"};
     assert(cli_parse_args(3, args_gf_inline, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.1) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[1].volume - 0.1) < 1e-9);
 
     char *args_car[] = {"cpu-sound", "-p", "car", "-v", "0.24"};
     assert(cli_parse_args(5, args_car, &cfg, NULL) == CLI_OK);
     assert(cfg.num_tracks == 2);
     assert(cfg.tracks[0].profile == SOUND_PROFILE_GEARED && fabs(cfg.tracks[0].volume - 0.24) < 1e-9);
-    assert(cfg.tracks[1].profile == SOUND_PROFILE_FAN && fabs(cfg.tracks[1].volume - 0.06) < 1e-9);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_EV && fabs(cfg.tracks[1].volume - 0.06) < 1e-9);
 
     /* Invalid inline / trailing comma / too many tracks */
-    char *args_bad_inline[] = {"cpu-sound", "-p", "fan:1.5"};
+    char *args_bad_inline[] = {"cpu-sound", "-p", "ev:1.5"};
     assert(cli_parse_args(3, args_bad_inline, &cfg, NULL) == CLI_ERROR);
 
-    char *args_bad_comma[] = {"cpu-sound", "-p", "fan,"};
+    char *args_bad_comma[] = {"cpu-sound", "-p", "ev,"};
     assert(cli_parse_args(3, args_bad_comma, &cfg, NULL) == CLI_ERROR);
 
-    char *args_too_many[] = {"cpu-sound", "-p", "fan,cvt,geared,fan,cvt,geared,fan,cvt,geared"};
+    char *args_too_many[] = {"cpu-sound", "-p", "ev,cvt,geared,ev,cvt,geared,ev,cvt,geared"};
     assert(cli_parse_args(3, args_too_many, &cfg, NULL) == CLI_ERROR);
 
     /* Explicit float volume, interval, and geared profile */
@@ -393,9 +396,9 @@ static void test_cli_parsing(void) {
     assert(cfg.quiet == 1);
 
     /* Percentage volume & short flags */
-    char *args_pct[] = {"cpu-sound", "-p", "Fan", "-v", "75%", "-i", "15"};
+    char *args_pct[] = {"cpu-sound", "-p", "EV", "-v", "75%", "-i", "15"};
     assert(cli_parse_args(7, args_pct, &cfg, NULL) == CLI_OK);
-    assert(cfg.profile == SOUND_PROFILE_FAN);
+    assert(cfg.profile == SOUND_PROFILE_EV);
     assert(fabs(cfg.volume - 0.75) < 1e-9);
     assert(fabs(cfg.interval_sec - 15.0) < 1e-9);
 
@@ -501,7 +504,7 @@ static void test_thermal_monitor_and_beep(void) {
 
     /* Beep overlay respects silence at volume 0.0 and injects 200ms tone at volume > 0 */
     EngineSynth muted;
-    engine_synth_init(&muted, 44100.0, 0.0, SOUND_PROFILE_FAN);
+    engine_synth_init(&muted, 44100.0, 0.0, SOUND_PROFILE_EV);
     engine_synth_trigger_beep(&muted);
     float mbuf[4410];
     engine_synth_render_f32(&muted, mbuf, 4410);
@@ -510,7 +513,7 @@ static void test_thermal_monitor_and_beep(void) {
     }
 
     EngineSynth active;
-    engine_synth_init(&active, 44100.0, 0.1, SOUND_PROFILE_FAN);
+    engine_synth_init(&active, 44100.0, 0.1, SOUND_PROFILE_EV);
     float base[8820];
     engine_synth_render_f32(&active, base, 8820);
     double rms_base = 0.0;
@@ -530,7 +533,7 @@ static void test_thermal_monitor_and_beep(void) {
     rms_beep = sqrt(rms_beep / 8820.0);
     assert(rms_beep > rms_base * 2.0);
 
-    /* After 200ms beep finishes, next chunk returns to normal fan level */
+    /* After 200ms beep finishes, next chunk returns to normal ev level */
     float after[8820];
     engine_synth_render_f32(&active, after, 8820);
     double rms_after = 0.0;
@@ -543,7 +546,7 @@ static void test_thermal_monitor_and_beep(void) {
 
 static void test_multi_profile_mixer(void) {
     SoundTrackConfig tracks[2] = {
-        { .profile = SOUND_PROFILE_FAN, .volume = 0.1 },
+        { .profile = SOUND_PROFILE_EV, .volume = 0.1 },
         { .profile = SOUND_PROFILE_GEARED, .volume = 0.25 }
     };
     EngineMixer mixer;
@@ -590,7 +593,7 @@ static void test_multi_profile_mixer(void) {
 
     /* All tracks muted (0.0) stays silent even with beep */
     SoundTrackConfig muted_tracks[2] = {
-        { .profile = SOUND_PROFILE_FAN, .volume = 0.0 },
+        { .profile = SOUND_PROFILE_EV, .volume = 0.0 },
         { .profile = SOUND_PROFILE_CVT, .volume = 0.0 }
     };
     EngineMixer muted_mixer;
@@ -812,38 +815,38 @@ static void test_geared_adaptive_transmission(void) {
 }
 
 static void test_cpu_threshold(void) {
-    /* Default thresholds: fan = 20%, cvt/geared = 0% */
-    assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_FAN) - 20.0) < 1e-9);
+    /* Default thresholds: ev = 20%, cvt/geared = 0% */
+    assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_EV) - 20.0) < 1e-9);
     assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_CVT) - 0.0) < 1e-9);
     assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_GEARED) - 0.0) < 1e-9);
 
-    EngineSynth fan;
-    engine_synth_init(&fan, 44100.0, 0.5, SOUND_PROFILE_FAN);
-    assert(fabs(fan.cpu_threshold_pct - 20.0) < 1e-9);
-    assert(fan.output_active == 0);
+    EngineSynth ev;
+    engine_synth_init(&ev, 44100.0, 0.5, SOUND_PROFILE_EV);
+    assert(fabs(ev.cpu_threshold_pct - 20.0) < 1e-9);
+    assert(ev.output_active == 0);
 
-    /* At or below 20% CPU, fan treats 20% as 0% and stays silent */
+    /* At or below 20% CPU, ev treats 20% as 0% and stays silent */
     float buf[4410];
-    engine_synth_set_cpu(&fan, 19.9);
-    assert(fan.output_active == 0);
+    engine_synth_set_cpu(&ev, 19.9);
+    assert(ev.output_active == 0);
     for (int c = 0; c < 10; c++) {
-        engine_synth_render_f32(&fan, buf, 4410);
+        engine_synth_render_f32(&ev, buf, 4410);
         for (size_t i = 0; i < 4410; i++) {
             assert(buf[i] == 0.0f);
         }
     }
-    engine_synth_set_cpu(&fan, 20.0);
-    assert(fan.output_active == 0);
-    engine_synth_render_f32(&fan, buf, 4410);
+    engine_synth_set_cpu(&ev, 20.0);
+    assert(ev.output_active == 0);
+    engine_synth_render_f32(&ev, buf, 4410);
     for (size_t i = 0; i < 4410; i++) {
         assert(buf[i] == 0.0f);
     }
 
     /* Above 20%, sound scales smoothly from 0 without sudden jump */
-    engine_synth_set_cpu(&fan, 22.0);
-    assert(fan.output_active == 1);
+    engine_synth_set_cpu(&ev, 22.0);
+    assert(ev.output_active == 1);
     for (int c = 0; c < 10; c++) {
-        engine_synth_render_f32(&fan, buf, 4410);
+        engine_synth_render_f32(&ev, buf, 4410);
     }
     double rms_low = 0.0;
     for (size_t i = 0; i < 4410; i++) {
@@ -853,9 +856,9 @@ static void test_cpu_threshold(void) {
     assert(rms_low > 0.002);
 
     /* 60% CPU with 20% threshold maps to 50% scaled load; 100% maps to 100% */
-    engine_synth_set_cpu(&fan, 60.0);
+    engine_synth_set_cpu(&ev, 60.0);
     for (int c = 0; c < 15; c++) {
-        engine_synth_render_f32(&fan, buf, 4410);
+        engine_synth_render_f32(&ev, buf, 4410);
     }
     double rms_mid = 0.0;
     for (size_t i = 0; i < 4410; i++) {
@@ -863,20 +866,20 @@ static void test_cpu_threshold(void) {
     }
     rms_mid = sqrt(rms_mid / 4410.0);
     assert(rms_mid > rms_low * 2.0);
-    assert(fabs(fan.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_FAN, 0.5)) < 5.0);
+    assert(fabs(ev.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_EV, 0.5)) < 5.0);
 
-    engine_synth_set_cpu(&fan, 100.0);
+    engine_synth_set_cpu(&ev, 100.0);
     for (int c = 0; c < 15; c++) {
-        engine_synth_render_f32(&fan, buf, 4410);
+        engine_synth_render_f32(&ev, buf, 4410);
     }
-    assert(fabs(fan.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_FAN, 1.0)) < 5.0);
+    assert(fabs(ev.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_EV, 1.0)) < 5.0);
 
     /* Dropping back below 20% fades smoothly down to exact silence without sudden cutoff */
-    engine_synth_set_cpu(&fan, 10.0);
-    assert(fan.output_active == 0);
+    engine_synth_set_cpu(&ev, 10.0);
+    assert(ev.output_active == 0);
     float prev_sample = 0.0f;
     for (int c = 0; c < 30; c++) { /* 3.0s smooth glide down to 0 */
-        engine_synth_render_f32(&fan, buf, 4410);
+        engine_synth_render_f32(&ev, buf, 4410);
         for (size_t i = 0; i < 4410; i++) {
             if (c > 0 || i > 0) {
                 assert(fabs(buf[i] - prev_sample) < 0.25f);
@@ -889,8 +892,8 @@ static void test_cpu_threshold(void) {
     }
 
     /* Thermal beep still plays when CPU is below threshold */
-    engine_synth_trigger_beep(&fan);
-    engine_synth_render_f32(&fan, buf, 4410);
+    engine_synth_trigger_beep(&ev);
+    engine_synth_render_f32(&ev, buf, 4410);
     double rms_beep = 0.0;
     for (size_t i = 0; i < 4410; i++) {
         rms_beep += (double)buf[i] * (double)buf[i];
@@ -898,12 +901,12 @@ static void test_cpu_threshold(void) {
     rms_beep = sqrt(rms_beep / 4410.0);
     assert(rms_beep > 0.05);
 
-    /* Overriding fan threshold to 0% allows output at low CPU */
-    engine_synth_set_cpu_threshold(&fan, 0.0);
-    engine_synth_set_cpu(&fan, 5.0);
-    assert(fan.output_active == 1);
+    /* Overriding ev threshold to 0% allows output at low CPU */
+    engine_synth_set_cpu_threshold(&ev, 0.0);
+    engine_synth_set_cpu(&ev, 5.0);
+    assert(ev.output_active == 1);
     for (int c = 0; c < 5; c++) {
-        engine_synth_render_f32(&fan, buf, 4410);
+        engine_synth_render_f32(&ev, buf, 4410);
     }
     double rms_zero_thresh = 0.0;
     for (size_t i = 0; i < 4410; i++) {
@@ -929,7 +932,7 @@ static void test_cpu_threshold(void) {
     /* EngineMixer respects per-track thresholds (defaults & overrides) */
     SoundTrackConfig mix_tracks[2] = {
         { .profile = SOUND_PROFILE_GEARED, .volume = 0.2 },
-        { .profile = SOUND_PROFILE_FAN, .volume = 0.2 }
+        { .profile = SOUND_PROFILE_EV, .volume = 0.2 }
     };
     EngineMixer mixer;
     assert(engine_mixer_init(&mixer, 44100.0, mix_tracks, 2) == 0);
@@ -945,6 +948,200 @@ static void test_cpu_threshold(void) {
     assert(mixer.tracks[1].output_active == 1);
 }
 
+static double rms_f32(const float *buf, size_t n) {
+    double sum = 0.0;
+    for (size_t i = 0; i < n; i++) sum += (double)buf[i] * (double)buf[i];
+    return sqrt(sum / (double)n);
+}
+
+static void test_fan_profile(void) {
+    SoundProfile prof;
+    assert(sound_profile_from_str("fan", &prof) == 0 && prof == SOUND_PROFILE_FAN);
+    assert(sound_profile_from_str("FAN", &prof) == 0 && prof == SOUND_PROFILE_FAN);
+    assert(sound_profile_is_temp_driven(SOUND_PROFILE_FAN));
+    assert(!sound_profile_is_temp_driven(SOUND_PROFILE_EV));
+    assert(!sound_profile_is_temp_driven(SOUND_PROFILE_CVT));
+    assert(!sound_profile_is_temp_driven(SOUND_PROFILE_GEARED));
+    assert(fabs(engine_synth_default_threshold(SOUND_PROFILE_FAN) - 50.0) < 1e-9);
+    verify_profile_synthesis(SOUND_PROFILE_FAN);
+
+    /* Fan synth: [50C, 100C] -> [0, 1] load, same RPM curve as EV */
+    static float buf[4410];
+    EngineSynth fan;
+    engine_synth_init(&fan, 44100.0, 0.5, SOUND_PROFILE_FAN);
+    assert(fan.profile == SOUND_PROFILE_FAN);
+    assert(fabs(fan.cpu_threshold_pct - 50.0) < 1e-9);
+
+    engine_synth_set_temp(&fan, 45.0);
+    assert(fan.output_active == 0);
+    for (int k = 0; k < 5; k++) engine_synth_render_f32(&fan, buf, 4410);
+    for (size_t i = 0; i < 4410; i++) assert(buf[i] == 0.0f);
+
+    engine_synth_set_temp(&fan, 75.0);
+    assert(fan.output_active == 1);
+    for (int k = 0; k < 20; k++) engine_synth_render_f32(&fan, buf, 4410);
+    assert(rms_f32(buf, 4410) > 1e-3);
+    assert(fabs(fan.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_FAN, 0.5)) < 5.0);
+    assert(fabs(engine_synth_load_to_rpm(SOUND_PROFILE_FAN, 0.5) -
+                engine_synth_load_to_rpm(SOUND_PROFILE_EV, 0.5)) < 1e-9);
+
+    /* Above 100C clamps to full fan speed */
+    engine_synth_set_temp(&fan, 120.0);
+    for (int k = 0; k < 20; k++) engine_synth_render_f32(&fan, buf, 4410);
+    assert(fabs(fan.current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_FAN, 1.0)) < 5.0);
+
+    /* Mixer routes CPU usage to CPU profiles and temperature to fan tracks only */
+    SoundTrackConfig tracks[2] = {
+        { .profile = SOUND_PROFILE_FAN, .volume = 0.2 },
+        { .profile = SOUND_PROFILE_EV, .volume = 0.2 }
+    };
+    EngineMixer mixer;
+    assert(engine_mixer_init(&mixer, 44100.0, tracks, 2) == 0);
+    assert(fabs(mixer.tracks[0].cpu_threshold_pct - 50.0) < 1e-9);
+    assert(fabs(mixer.tracks[1].cpu_threshold_pct - 20.0) < 1e-9);
+
+    engine_mixer_set_cpu_state(&mixer, 80.0, 80.0);
+    assert(mixer.tracks[0].output_active == 0);
+    assert(mixer.tracks[1].output_active == 1);
+    assert(fabs(mixer.tracks[0].target_cpu_pct - 0.0) < 1e-9);
+
+    engine_mixer_set_fan_temp(&mixer, 75.0);
+    assert(mixer.tracks[0].output_active == 1);
+    assert(fabs(mixer.tracks[0].target_cpu_pct - 75.0) < 1e-9);
+    assert(fabs(mixer.tracks[1].target_cpu_pct - 80.0) < 1e-9);
+
+    engine_mixer_set_cpu_state(&mixer, 10.0, 10.0);
+    assert(mixer.tracks[0].output_active == 1);
+    assert(mixer.tracks[1].output_active == 0);
+
+    engine_mixer_set_fan_temp(&mixer, 40.0);
+    assert(mixer.tracks[0].output_active == 0);
+}
+
+static void test_fan_cli(void) {
+    AppConfig cfg;
+
+    /* Fan defaults to 50C */
+    char *args_fan[] = {"cpu-sound", "-p", "fan"};
+    assert(cli_parse_args(3, args_fan, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 1 && cfg.tracks[0].profile == SOUND_PROFILE_FAN);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 50.0) < 1e-9);
+
+    /* Per-profile -t in C: bare number or C suffix */
+    char *args_fan_t[] = {"cpu-sound", "-p", "fan", "-t", "60"};
+    assert(cli_parse_args(5, args_fan_t, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 60.0) < 1e-9);
+
+    char *args_fan_tc[] = {"cpu-sound", "-p", "fan:0.1", "--threshold", "65.5C"};
+    assert(cli_parse_args(5, args_fan_tc, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 65.5) < 1e-9);
+    assert(fabs(cfg.tracks[0].volume - 0.1) < 1e-9);
+
+    char *args_fan_tlc[] = {"cpu-sound", "-p", "fan", "-t", "70c"};
+    assert(cli_parse_args(5, args_fan_tlc, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 70.0) < 1e-9);
+
+    /* Global -t applies only to CPU profiles; fan keeps 50C */
+    char *args_global[] = {"cpu-sound", "-t", "30", "-p", "fan", "-p", "ev", "-p", "car"};
+    assert(cli_parse_args(9, args_global, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 4);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 50.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 30.0) < 1e-9);
+    assert(fabs(cfg.tracks[2].cpu_threshold - 30.0) < 1e-9);
+    assert(fabs(cfg.tracks[3].cpu_threshold - 30.0) < 1e-9);
+
+    /* Mixed per-profile -t: bare number fan,ev group applies to both */
+    char *args_mixed[] = {"cpu-sound", "-p", "fan,ev", "-t", "40"};
+    assert(cli_parse_args(5, args_mixed, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 40.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 40.0) < 1e-9);
+
+    /* Per-profile pairing: fan in C, ev in % */
+    char *args_pair[] = {"cpu-sound", "-p", "fan", "-t", "55C", "-p", "ev", "-t", "25%"};
+    assert(cli_parse_args(9, args_pair, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 55.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 25.0) < 1e-9);
+
+    /* Unit mismatches and out-of-range values are rejected */
+    char *bad_fan_pct[] = {"cpu-sound", "-p", "fan", "-t", "60%"};
+    assert(cli_parse_args(5, bad_fan_pct, &cfg, NULL) == CLI_ERROR);
+    char *bad_ev_c[] = {"cpu-sound", "-p", "ev", "-t", "60C"};
+    assert(cli_parse_args(5, bad_ev_c, &cfg, NULL) == CLI_ERROR);
+    char *bad_mixed_pct[] = {"cpu-sound", "-p", "fan,ev", "-t", "40%"};
+    assert(cli_parse_args(5, bad_mixed_pct, &cfg, NULL) == CLI_ERROR);
+    char *bad_global_c[] = {"cpu-sound", "-t", "60C", "-p", "fan"};
+    assert(cli_parse_args(5, bad_global_c, &cfg, NULL) == CLI_ERROR);
+    char *bad_range[] = {"cpu-sound", "-p", "fan", "-t", "101C"};
+    assert(cli_parse_args(5, bad_range, &cfg, NULL) == CLI_ERROR);
+    char *bad_c_only[] = {"cpu-sound", "-p", "fan", "-t", "C"};
+    assert(cli_parse_args(5, bad_c_only, &cfg, NULL) == CLI_ERROR);
+    char *bad_pct_c[] = {"cpu-sound", "-p", "fan", "-t", "50%C"};
+    assert(cli_parse_args(5, bad_pct_c, &cfg, NULL) == CLI_ERROR);
+}
+
+static void test_fan_temp_source(void) {
+    const double dt = 0.1;
+
+    /* Sensor path: uses ThermalMonitor's averaged CPU temperature directly */
+    ThermalMonitor therm;
+    assert(thermal_monitor_init(&therm, 10.0) == 0);
+    assert(thermal_monitor_set_window(&therm, 1.0, 100) == 0);
+
+    FanTemp ft;
+    fan_temp_init(&ft);
+    for (int i = 0; i < 5; i++) {
+        double avg_c = thermal_monitor_push_temp_c(&therm, 60.0);
+        fan_temp_update(&ft, 1, avg_c, 50.0, 0.0, dt);
+    }
+    assert(ft.estimated == 0);
+    assert(fabs(ft.temp_c - thermal_monitor_avg_temp_c(&therm)) < 1e-9);
+    assert(fabs(ft.temp_c - 60.0) < 1e-9);
+    for (int i = 0; i < 5; i++) {
+        double avg_c = thermal_monitor_push_temp_c(&therm, 70.0);
+        fan_temp_update(&ft, 1, avg_c, 50.0, 0.0, dt);
+    }
+    assert(fabs(ft.temp_c - thermal_monitor_avg_temp_c(&therm)) < 1e-9);
+    assert(fabs(ft.temp_c - 65.0) < 1e-9);
+    thermal_monitor_destroy(&therm);
+
+    /* Sensor drop-out switches to the fallback estimate (kept warm in the background) */
+    double est = fan_temp_update(&ft, 0, 0.0, 50.0, 0.0, dt);
+    assert(ft.estimated == 1);
+    assert(fabs(est - ft.virtual_temp_c) < 1e-9);
+    assert(est > 38.0 && est < 80.0);
+
+    /* Fallback: idle stays at ambient 38C, sustained 100% CPU heats toward 103C */
+    fan_temp_init(&ft);
+    for (int i = 0; i < 100; i++) fan_temp_update(&ft, 0, 0.0, 0.0, 0.0, dt);
+    assert(fabs(ft.temp_c - 38.0) < 1e-6);
+    for (int i = 0; i < 100; i++) fan_temp_update(&ft, 0, 0.0, 100.0, 0.0, dt);
+    double after_10s = ft.temp_c;
+    assert(after_10s > 45.0 && after_10s < 70.0);  /* ~22s heating time constant */
+    for (int i = 0; i < 3000; i++) fan_temp_update(&ft, 0, 0.0, 100.0, 0.0, dt);
+    assert(fabs(ft.temp_c - 103.0) < 0.5);
+
+    /* Fallback cools more slowly (~35s) once CPU load drops */
+    for (int i = 0; i < 100; i++) fan_temp_update(&ft, 0, 0.0, 0.0, 0.0, dt);
+    assert(ft.temp_c > 85.0 && ft.temp_c < 103.0);
+
+    /* Fallback: macOS thermal pressure floor raises the estimate */
+    fan_temp_init(&ft);
+    fan_temp_update(&ft, 0, 0.0, 0.0, 85.0, dt);
+    assert(fabs(ft.temp_c - 85.0) < 1e-9);
+    assert(ft.estimated == 1);
+    /* Sensor present ignores pressure floor */
+    fan_temp_update(&ft, 1, 55.0, 0.0, 85.0, dt);
+    assert(fabs(ft.temp_c - 55.0) < 1e-9);
+    assert(ft.estimated == 0);
+
+    /* Fallback estimate crosses the 50C fan default at roughly 21% sustained CPU */
+    fan_temp_init(&ft);
+    for (int i = 0; i < 3000; i++) fan_temp_update(&ft, 0, 0.0, 18.0, 0.0, dt);
+    assert(ft.temp_c < 50.0);
+    for (int i = 0; i < 3000; i++) fan_temp_update(&ft, 0, 0.0, 25.0, 0.0, dt);
+    assert(ft.temp_c > 50.0);
+}
+
 int main(void) {
     test_cpu_monitor_sliding_window();
     test_engine_synth_profiles();
@@ -954,6 +1151,9 @@ int main(void) {
     test_adaptive_transmission_module();
     test_geared_adaptive_transmission();
     test_cpu_threshold();
+    test_fan_profile();
+    test_fan_cli();
+    test_fan_temp_source();
     printf("All tests passed!\n");
     return 0;
 }
