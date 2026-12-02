@@ -104,6 +104,21 @@ static double next_noise(uint32_t *state) {
     return ((double)(int32_t)x) / 2147483648.0;
 }
 
+static double effective_idle_rpm(const EngineSynth *synth, const ProfileSpec *spec) {
+    if (synth && synth->idle_rpm_override > 0.0 && synth->idle_rpm_override < spec->max_rpm) {
+        return synth->idle_rpm_override;
+    }
+    return spec->idle_rpm;
+}
+
+static double synth_load_to_rpm(const EngineSynth *synth, double load) {
+    const ProfileSpec *spec = get_profile_spec(synth->profile);
+    double idle = effective_idle_rpm(synth, spec);
+    double u = clamp_d(load, 0.0, 1.0);
+    double shaped = pow(u, spec->rpm_exponent);
+    return idle + (spec->max_rpm - idle) * shaped;
+}
+
 double engine_synth_load_to_rpm(SoundProfile profile, double load) {
     const ProfileSpec *spec = get_profile_spec(profile);
     double u = clamp_d(load, 0.0, 1.0);
@@ -112,11 +127,18 @@ double engine_synth_load_to_rpm(SoundProfile profile, double load) {
 }
 
 static void update_output_active(EngineSynth *synth) {
-    if (synth->cpu_threshold_pct <= 0.0) {
-        synth->output_active = 1;
-    } else {
-        synth->output_active = (synth->target_cpu_pct > synth->cpu_threshold_pct) ? 1 : 0;
+    int cpu_active = (synth->cpu_threshold_pct <= 0.0) ||
+                     (synth->target_cpu_pct > synth->cpu_threshold_pct);
+    int temp_active = synth->has_temp_trigger &&
+                      (synth->temp_driver_c > synth->temp_trigger_min_c);
+    synth->output_active = (cpu_active || temp_active) ? 1 : 0;
+}
+
+static double scale_range_to_load(double val, double min_val, double max_val) {
+    if (val <= min_val || max_val <= min_val) {
+        return 0.0;
     }
+    return clamp_d((val - min_val) / (max_val - min_val), 0.0, 1.0);
 }
 
 static double scale_cpu_to_load(double cpu_pct, double threshold_pct) {
@@ -125,10 +147,10 @@ static double scale_cpu_to_load(double cpu_pct, double threshold_pct) {
     if (t <= 0.0) {
         return c / 100.0;
     }
-    if (c <= t || t >= 100.0) {
+    if (t >= 100.0) {
         return 0.0;
     }
-    return clamp_d((c - t) / (100.0 - t), 0.0, 1.0);
+    return scale_range_to_load(c, t, 100.0);
 }
 
 void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, SoundProfile profile) {
@@ -143,9 +165,16 @@ void engine_synth_init(EngineSynth *synth, double sample_rate, double volume, So
     synth->cpu_threshold_pct = engine_synth_default_threshold(synth->profile);
     synth->target_cpu_pct = 0.0;
     synth->inst_cpu_pct = 0.0;
+    synth->idle_rpm_override = 0.0;
+    synth->has_temp_trigger = 0;
+    synth->temp_trigger_min_c = 50.0;
+    synth->temp_trigger_max_c = 80.0;
+    synth->temp_trigger_max_rpm = 0.0;
+    synth->temp_driver_c = 38.0;
     update_output_active(synth);
     synth->gate_gain = synth->output_active ? 1.0 : 0.0;
     synth->smoothed_load = 0.0;
+    synth->smoothed_trigger = 0.0;
     synth->current_rpm = engine_synth_load_to_rpm(synth->profile, 0.0);
 
     synth->current_gear = 1;
@@ -246,6 +275,34 @@ void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct) {
 void engine_synth_set_temp(EngineSynth *synth, double temp_c) {
     /* Temperature in C shares the [0, 100] driver scale: [threshold, 100 C] -> [0, 1] load. */
     engine_synth_set_cpu_state(synth, temp_c, temp_c);
+}
+
+void engine_synth_set_idle_rpm(EngineSynth *synth, double idle_rpm) {
+    if (!synth) return;
+    synth->idle_rpm_override = (idle_rpm > 0.0) ? idle_rpm : 0.0;
+    if (synth->profile != SOUND_PROFILE_GEARED) {
+        synth->current_rpm = synth_load_to_rpm(synth, synth->smoothed_load);
+    }
+}
+
+void engine_synth_set_temp_trigger(EngineSynth *synth, double min_c, double max_c, double max_rpm) {
+    if (!synth) return;
+    if (max_c > min_c) {
+        synth->has_temp_trigger = 1;
+        synth->temp_trigger_min_c = min_c;
+        synth->temp_trigger_max_c = max_c;
+        synth->temp_trigger_max_rpm = (max_rpm > 0.0) ? max_rpm : 0.0;
+    } else {
+        synth->has_temp_trigger = 0;
+        synth->temp_trigger_max_rpm = 0.0;
+    }
+    update_output_active(synth);
+}
+
+void engine_synth_set_temp_driver(EngineSynth *synth, double temp_c) {
+    if (!synth) return;
+    synth->temp_driver_c = temp_c;
+    update_output_active(synth);
 }
 
 void engine_synth_set_thermal_state(EngineSynth *synth, double temp_c, int has_temp, double pressure_floor_c) {
@@ -553,34 +610,59 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
     const double two_pi = 2.0 * M_PI;
     /* Smooth load transitions (~180 ms time constant) so pitch and threshold fade glide cleanly. */
     const double load_alpha = 1.0 - exp(-1.0 / (0.18 * sr));
-    const double target_load = scale_cpu_to_load(synth->target_cpu_pct, synth->cpu_threshold_pct);
-    const double inst_load = scale_cpu_to_load(synth->inst_cpu_pct, synth->cpu_threshold_pct);
+    double target_load = scale_cpu_to_load(synth->target_cpu_pct, synth->cpu_threshold_pct);
+    double inst_load = scale_cpu_to_load(synth->inst_cpu_pct, synth->cpu_threshold_pct);
+    double target_trigger = target_load;
+    if (synth->has_temp_trigger) {
+        double temp_norm = scale_range_to_load(synth->temp_driver_c,
+                                               synth->temp_trigger_min_c,
+                                               synth->temp_trigger_max_c);
+        if (temp_norm > target_trigger) {
+            target_trigger = temp_norm;
+        }
+        double temp_load = temp_norm;
+        if (temp_norm > 0.0 && synth->temp_trigger_max_rpm > 0.0) {
+            const ProfileSpec *spec = get_profile_spec(synth->profile);
+            double idle = effective_idle_rpm(synth, spec);
+            if (synth->temp_trigger_max_rpm > idle && synth->temp_trigger_max_rpm < spec->max_rpm) {
+                double ratio = (synth->temp_trigger_max_rpm - idle) / (spec->max_rpm - idle);
+                temp_load = temp_norm * pow(ratio, 1.0 / spec->rpm_exponent);
+            }
+        }
+        if (temp_load > target_load) target_load = temp_load;
+        if (temp_load > inst_load) inst_load = temp_load;
+    }
 
     for (size_t i = 0; i < num_frames; i++) {
         synth->smoothed_load += load_alpha * (target_load - synth->smoothed_load);
         if (target_load <= 0.0 && synth->smoothed_load < 1e-6) {
             synth->smoothed_load = 0.0;
         }
+        synth->smoothed_trigger += load_alpha * (target_trigger - synth->smoothed_trigger);
+        if (target_trigger <= 0.0 && synth->smoothed_trigger < 1e-6) {
+            synth->smoothed_trigger = 0.0;
+        }
         double load = clamp_d(synth->smoothed_load, 0.0, 1.0);
+        double trigger = clamp_d(synth->smoothed_trigger, 0.0, 1.0);
 
         if (synth->cpu_threshold_pct <= 0.0) {
             synth->gate_gain = 1.0;
-        } else if (load <= 0.0) {
+        } else if (trigger <= 0.0) {
             synth->gate_gain = 0.0;
         } else {
-            /* Equal-power ramp from silence at threshold (load=0) across first 10% of scaled range */
+            /* Equal-power ramp from silence at threshold across first 10% of active range */
             const double knee = 0.10;
-            if (load >= knee) {
+            if (trigger >= knee) {
                 synth->gate_gain = 1.0;
             } else {
-                double k = load / knee;
+                double k = trigger / knee;
                 synth->gate_gain = sin(0.5 * M_PI * k);
             }
         }
 
         double filtered = 0.0;
         if (synth->profile == SOUND_PROFILE_EV || synth->profile == SOUND_PROFILE_FAN) {
-            double rpm = engine_synth_load_to_rpm(synth->profile, load);
+            double rpm = synth_load_to_rpm(synth, load);
             synth->current_rpm = rpm;
             filtered = synth_ev_sample(synth, load, rpm);
         } else {
@@ -590,7 +672,7 @@ void engine_synth_render_f32(EngineSynth *synth, float *out_mono, size_t num_fra
             if (synth->profile == SOUND_PROFILE_GEARED) {
                 raw = synth_geared_sample(synth, target_load, inst_load, &cutoff_hz, &level);
             } else {
-                double rpm = engine_synth_load_to_rpm(synth->profile, load);
+                double rpm = synth_load_to_rpm(synth, load);
                 synth->current_rpm = rpm;
                 raw = synth_engine_combustion(synth, load, rpm, &cutoff_hz, &level);
             }
@@ -657,6 +739,15 @@ int engine_mixer_init(EngineMixer *mixer, double sample_rate,
         if (tracks[i].has_cpu_threshold) {
             engine_synth_set_cpu_threshold(&mixer->tracks[i], tracks[i].cpu_threshold);
         }
+        if (tracks[i].idle_rpm_override > 0.0) {
+            engine_synth_set_idle_rpm(&mixer->tracks[i], tracks[i].idle_rpm_override);
+        }
+        if (tracks[i].has_temp_trigger) {
+            engine_synth_set_temp_trigger(&mixer->tracks[i],
+                                          tracks[i].temp_threshold_c,
+                                          tracks[i].temp_max_c,
+                                          tracks[i].temp_max_rpm);
+        }
         if (vol > mixer->max_volume) {
             mixer->max_volume = vol;
         }
@@ -675,8 +766,11 @@ void engine_mixer_set_cpu_state(EngineMixer *mixer, double avg_cpu_pct, double i
 void engine_mixer_set_fan_temp(EngineMixer *mixer, double temp_c) {
     if (!mixer) return;
     for (size_t i = 0; i < mixer->num_tracks; i++) {
-        if (!sound_profile_is_temp_driven(mixer->tracks[i].profile)) continue;
-        engine_synth_set_temp(&mixer->tracks[i], temp_c);
+        if (sound_profile_is_temp_driven(mixer->tracks[i].profile)) {
+            engine_synth_set_temp(&mixer->tracks[i], temp_c);
+        } else if (mixer->tracks[i].has_temp_trigger) {
+            engine_synth_set_temp_driver(&mixer->tracks[i], temp_c);
+        }
     }
 }
 

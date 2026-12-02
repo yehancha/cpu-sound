@@ -20,6 +20,11 @@ typedef struct {
     double volume;
     double cpu_threshold;     /* Lower threshold [0.0, 100.0] to output sound: CPU % (or C for fan) */
     int has_cpu_threshold;    /* Non-zero if cpu_threshold is set; 0 uses profile default */
+    double temp_threshold_c;  /* Optional secondary lower temp trigger (C), e.g. 50C for hybrid CVT */
+    double temp_max_c;        /* Temp (C) mapped to temp_max_rpm for secondary trigger (e.g. 80C) */
+    int has_temp_trigger;     /* Non-zero to enable secondary temp-driven load */
+    double idle_rpm_override; /* Optional starting RPM override (<= 0 uses profile default) */
+    double temp_max_rpm;      /* Optional RPM cap for secondary temp trigger (<= 0 uses profile max) */
 } SoundTrackConfig;
 
 typedef struct {
@@ -32,7 +37,16 @@ typedef struct {
     double target_cpu_pct;  /* Averaged driver input [0.0, 100.0]: CPU % (or CPU temp C for fan) */
     double inst_cpu_pct;    /* Instantaneous driver input [0.0, 100.0] */
     double smoothed_load;   /* Smoothed normalized load [0.0, 1.0] */
+    double smoothed_trigger;/* Smoothed trigger progress [0.0, 1.0] for threshold fade-in */
     double current_rpm;     /* Current simulated RPM */
+
+    /* Optional idle RPM floor and secondary temperature-driven load trigger (used by hybrid CVT) */
+    double idle_rpm_override;
+    int has_temp_trigger;
+    double temp_trigger_min_c;
+    double temp_trigger_max_c;
+    double temp_trigger_max_rpm;
+    double temp_driver_c;
 
     /* Automatic 5-gear transmission state (used by SOUND_PROFILE_GEARED) */
     int current_gear;       /* Active gear [1..5] */
@@ -102,6 +116,16 @@ void engine_synth_set_cpu(EngineSynth *synth, double cpu_pct);
 /* Updates the CPU temperature (C) driving a temperature-driven (fan) synth.
  * [threshold, 100 C] maps to [0, 100%] load; values above 100 C clamp to full load. */
 void engine_synth_set_temp(EngineSynth *synth, double temp_c);
+
+/* Overrides the starting (idle) RPM for a synth instance (<= 0 restores profile default). */
+void engine_synth_set_idle_rpm(EngineSynth *synth, double idle_rpm);
+
+/* Configures an optional secondary temperature trigger [min_c, max_c] -> [idle, max_rpm].
+ * Effective RPM becomes max(cpu_rpm, temp_rpm); max_rpm <= 0 uses profile max RPM. */
+void engine_synth_set_temp_trigger(EngineSynth *synth, double min_c, double max_c, double max_rpm);
+
+/* Updates the CPU temperature (C) used by the secondary temperature trigger. */
+void engine_synth_set_temp_driver(EngineSynth *synth, double temp_c);
 
 /* Updates CPU thermal state used by pluggable adaptive transmission. */
 void engine_synth_set_thermal_state(EngineSynth *synth, double temp_c, int has_temp, double pressure_floor_c);

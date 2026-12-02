@@ -1142,6 +1142,141 @@ static void test_fan_temp_source(void) {
     assert(ft.temp_c > 50.0);
 }
 
+static void test_hybrid_cli(void) {
+    AppConfig cfg;
+
+    /* Default hybrid: EV at default vol (0.05) & 20% threshold, CVT at 0.5x vol & 60% threshold + 50-80C */
+    char *args_def[] = {"cpu-sound", "-p", "hybrid"};
+    assert(cli_parse_args(3, args_def, &cfg, NULL) == CLI_OK);
+    assert(cfg.num_tracks == 2);
+    assert(cfg.tracks[0].profile == SOUND_PROFILE_EV);
+    assert(fabs(cfg.tracks[0].volume - DEFAULT_VOLUME) < 1e-9);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 20.0) < 1e-9);
+    assert(cfg.tracks[0].has_temp_trigger == 0);
+    assert(cfg.tracks[1].profile == SOUND_PROFILE_CVT);
+    assert(fabs(cfg.tracks[1].volume - DEFAULT_VOLUME * 0.5) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 60.0) < 1e-9);
+    assert(cfg.tracks[1].has_temp_trigger == 1);
+    assert(fabs(cfg.tracks[1].temp_threshold_c - 50.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].temp_max_c - 80.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].idle_rpm_override - 1500.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].temp_max_rpm - 3500.0) < 1e-9);
+
+    /* Trailing -v, leading -v, and inline :vol scale EV=1.0x and CVT=0.5x */
+    char *args_v[] = {"cpu-sound", "-p", "hybrid", "-v", "0.4"};
+    assert(cli_parse_args(5, args_v, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].volume - 0.4) < 1e-9);
+    assert(fabs(cfg.tracks[1].volume - 0.2) < 1e-9);
+
+    char *args_inline[] = {"cpu-sound", "-p", "hybrid:0.3"};
+    assert(cli_parse_args(3, args_inline, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].volume - 0.3) < 1e-9);
+    assert(fabs(cfg.tracks[1].volume - 0.15) < 1e-9);
+
+    char *args_lead_v[] = {"cpu-sound", "-v", "0.24", "-p", "HYBRID"};
+    assert(cli_parse_args(5, args_lead_v, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].volume - 0.24) < 1e-9);
+    assert(fabs(cfg.tracks[1].volume - 0.12) < 1e-9);
+
+    /* -t sets EV threshold and derives CVT = ev_thresh + (100 - ev_thresh) / 2 */
+    char *args_t0[] = {"cpu-sound", "-p", "hybrid", "-t", "0"};
+    assert(cli_parse_args(5, args_t0, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 0.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 50.0) < 1e-9);
+
+    char *args_t30[] = {"cpu-sound", "-p", "hybrid", "-t", "30%"};
+    assert(cli_parse_args(5, args_t30, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 30.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 65.0) < 1e-9);
+
+    char *args_global_t[] = {"cpu-sound", "-t", "60", "-p", "hybrid"};
+    assert(cli_parse_args(5, args_global_t, &cfg, NULL) == CLI_OK);
+    assert(fabs(cfg.tracks[0].cpu_threshold - 60.0) < 1e-9);
+    assert(fabs(cfg.tracks[1].cpu_threshold - 80.0) < 1e-9);
+
+    /* Temperature unit rejected for hybrid */
+    char *bad_c[] = {"cpu-sound", "-p", "hybrid", "-t", "50C"};
+    assert(cli_parse_args(5, bad_c, &cfg, NULL) == CLI_ERROR);
+}
+
+static double hybrid_cvt_rpm(double norm, double max_rpm) {
+    return 1500.0 + (max_rpm - 1500.0) * pow(norm, 0.85);
+}
+
+static void test_hybrid_profile(void) {
+    AppConfig cfg;
+    char *args[] = {"cpu-sound", "-p", "hybrid", "-v", "0.4"};
+    assert(cli_parse_args(5, args, &cfg, NULL) == CLI_OK);
+
+    EngineMixer mixer;
+    assert(engine_mixer_init(&mixer, 44100.0, cfg.tracks, cfg.num_tracks) == 0);
+    assert(fabs(mixer.tracks[1].current_rpm - 1500.0) < 1e-9);
+
+    float buf[4410];
+
+    /* 1. Low CPU (15%) and cool temp (45C): both EV and CVT are silent/off (CVT stays at 1500 RPM) */
+    engine_mixer_set_cpu_state(&mixer, 15.0, 15.0);
+    engine_mixer_set_fan_temp(&mixer, 45.0);
+    assert(mixer.tracks[0].output_active == 0);
+    assert(mixer.tracks[1].output_active == 0);
+    for (int k = 0; k < 5; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(fabs(mixer.tracks[1].current_rpm - 1500.0) < 1e-9);
+    double peak = 0.0;
+    for (size_t i = 0; i < 4410; i++) {
+        double a = fabs((double)buf[i]);
+        if (a > peak) peak = a;
+    }
+    assert(peak < 1e-6);
+
+    /* 2. Moderate CPU (40%) and cool temp (45C): EV active, CVT still off (<60% and <=50C) */
+    engine_mixer_set_cpu_state(&mixer, 40.0, 40.0);
+    engine_mixer_set_fan_temp(&mixer, 45.0);
+    assert(mixer.tracks[0].output_active == 1);
+    assert(mixer.tracks[1].output_active == 0);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(mixer.tracks[1].gate_gain == 0.0);
+    assert(fabs(mixer.tracks[0].current_rpm - engine_synth_load_to_rpm(SOUND_PROFILE_EV, 0.25)) < 5.0);
+
+    /* 3. Just above 50C (51.5C -> 0.05 trigger): smooth fade-in knee near 1500 RPM */
+    engine_mixer_set_cpu_state(&mixer, 10.0, 10.0);
+    engine_mixer_set_fan_temp(&mixer, 51.5);
+    assert(mixer.tracks[1].output_active == 1);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(mixer.tracks[1].gate_gain > 0.5 && mixer.tracks[1].gate_gain < 0.9);
+    assert(fabs(mixer.tracks[1].current_rpm - hybrid_cvt_rpm(0.05, 3500.0)) < 5.0);
+
+    /* 4. Low CPU (10%) and hot temp (65C -> 0.5 in 50-80C): EV off, CVT charging between 1500-3500 */
+    engine_mixer_set_fan_temp(&mixer, 65.0);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(mixer.tracks[1].gate_gain > 0.99);
+    assert(fabs(mixer.tracks[1].current_rpm - hybrid_cvt_rpm(0.5, 3500.0)) < 5.0);
+
+    /* 5. Temp at 80C and 95C caps CVT charging at 3500 RPM when CPU is low */
+    engine_mixer_set_fan_temp(&mixer, 80.0);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(fabs(mixer.tracks[1].current_rpm - 3500.0) < 5.0);
+    engine_mixer_set_fan_temp(&mixer, 95.0);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(fabs(mixer.tracks[1].current_rpm - 3500.0) < 5.0);
+
+    /* 6. 100% CPU still takes CVT to 7000 RPM */
+    engine_mixer_set_cpu_state(&mixer, 100.0, 100.0);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(fabs(mixer.tracks[1].current_rpm - 7000.0) < 5.0);
+
+    /* 7. Max(cpu_rpm, temp_rpm): CPU 90% (0.75 in [60, 100] -> ~5807 RPM) beats 80C (3500 RPM) */
+    engine_mixer_set_cpu_state(&mixer, 90.0, 90.0);
+    engine_mixer_set_fan_temp(&mixer, 80.0);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(fabs(mixer.tracks[1].current_rpm - hybrid_cvt_rpm(0.75, 7000.0)) < 5.0);
+
+    /* 8. Max(cpu_rpm, temp_rpm): 80C (3500 RPM) beats CPU 70% (0.25 in [60, 100] -> ~3194 RPM) */
+    engine_mixer_set_cpu_state(&mixer, 70.0, 70.0);
+    engine_mixer_set_fan_temp(&mixer, 80.0);
+    for (int k = 0; k < 20; k++) engine_mixer_render_f32(&mixer, buf, 4410);
+    assert(fabs(mixer.tracks[1].current_rpm - 3500.0) < 5.0);
+}
+
 int main(void) {
     test_cpu_monitor_sliding_window();
     test_engine_synth_profiles();
@@ -1154,6 +1289,8 @@ int main(void) {
     test_fan_profile();
     test_fan_cli();
     test_fan_temp_source();
+    test_hybrid_cli();
+    test_hybrid_profile();
     printf("All tests passed!\n");
     return 0;
 }

@@ -11,6 +11,7 @@ A lightweight, zero-dependency macOS terminal app written in C11 that turns your
   - `geared`: 5-speed automatic transmission (`G1`–`G5`, `800–7000 RPM`, starts at `0%` CPU by default). Gradual CPU increases produce relaxed, early upshifts, while sudden CPU spikes trigger kickdown downshifts and high-RPM shifts.
   - `fan`: Same airflow sound as `ev`, but driven by **CPU temperature** instead of usage. Silent at or below `50°C` by default, ramping to full speed (`5600 RPM`) at `100°C`. Temperature uses the same averaged CPU die reading shown in `Therm` (10x the `-i` window). If no sensor reading is available, it falls back to an estimate from averaged CPU load (`38°C` idle → `103°C` at 100%, ~22 s to heat / ~35 s to cool), raised to a floor when macOS reports thermal pressure (`Moderate` 70°C, `Heavy` 85°C, `Trapping`/`Sleeping` 95°C, other elevated 65°C). Estimated readings are marked with `~` in the HUD.
   - `car` *(alias for `geared+ev` / `geared-ev`)*: Layers `geared` at your chosen/default volume with `ev` at 0.25x that volume.
+  - `hybrid`: Mimics a hybrid vehicle by layering `ev` at your chosen/default volume with `cvt` at 0.5x that volume. `ev` follows your CPU threshold (default `20%`), while `cvt` starts at `1500 RPM` and kicks in at high CPU demand (`ev_thresh + (100 - ev_thresh) / 2`, default `60%`, up to `7000 RPM` at `100%` CPU) **or** when CPU temperature rises above `50°C` (ramping up to a `3500 RPM` cap at `80°C`, using `max(cpu_rpm, temp_rpm)`).
 - **Sliding-window CPU averaging**: Samples host CPU ticks every 100 ms via macOS Mach APIs (`host_processor_info`) and averages over a configurable time window (default: **10 seconds**).
 - **Thermal pressure alarm**: Monitors macOS thermal pressure (`com.apple.system.thermalpressurelevel`). Whenever thermal pressure rises above `Nominal`, it displays `[ALARM]` and plays a short warning beep once every 10 seconds (if volume > `0`).
 - **Live in-place terminal HUD**: Displays instantaneous CPU %, averaged CPU %, load bar, active profile RPM/gear, and thermal status on a self-updating line.
@@ -43,9 +44,10 @@ Press `Ctrl+C` to stop cleanly.
 Usage: ./cpu-sound [OPTIONS]
 
 Options:
-  -p, --profile <spec>     Sound profile: cvt, ev, geared, fan, car, geared+ev (default: ev)
+  -p, --profile <spec>     Sound profile: cvt, ev, geared, fan, car, geared+ev, hybrid (default: ev)
                            fan sounds like ev but follows CPU temperature instead of usage
                            car / geared+ev / geared-ev plays geared at vol and ev at 0.25x vol
+                           hybrid plays ev at vol and cvt at 0.5x vol (higher CPU or 50-80C)
                            Repeat -p or use commas / :vol to layer sounds,
                            e.g. -p ev:0.1 -p geared:0.2 or -p ev -v 0.1 -p geared -v 0.2
   -v, --volume <level>     Volume from 0.0 to 1.0, or 0% to 100% (default: 0.05)

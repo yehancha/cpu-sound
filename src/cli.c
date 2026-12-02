@@ -87,6 +87,15 @@ static int parse_threshold_value(const char *str, double *out_val, ThresholdUnit
     return 0;
 }
 
+#define HYBRID_TEMP_TRIGGER_MIN_C 50.0
+#define HYBRID_TEMP_TRIGGER_MAX_C 80.0
+#define HYBRID_CVT_IDLE_RPM       1500.0
+#define HYBRID_CVT_TEMP_MAX_RPM   3500.0
+
+static double hybrid_cvt_threshold(double ev_thresh) {
+    return ev_thresh + (100.0 - ev_thresh) * 0.5;
+}
+
 /* Default threshold for a newly added track: an earlier global -t applies only to
  * CPU-usage profiles; temperature-driven (fan) tracks keep their own default in C. */
 static double track_default_threshold(SoundProfile prof, int has_default_thresh, double default_thresh) {
@@ -94,6 +103,61 @@ static double track_default_threshold(SoundProfile prof, int has_default_thresh,
         return default_thresh;
     }
     return engine_synth_default_threshold(prof);
+}
+
+static int add_composite_tracks(
+    AppConfig *cfg,
+    PendingTrackGroup *pending,
+    SoundProfile prof0,
+    double scale0,
+    SoundProfile prof1,
+    double scale1,
+    int is_hybrid,
+    double vol,
+    int has_inline_vol,
+    int has_default_thresh,
+    double default_thresh,
+    FILE *err_stream
+) {
+    if (cfg->num_tracks + 2 > MAX_MIXER_TRACKS) {
+        if (err_stream) {
+            fprintf(err_stream, "Error: too many sound profiles (max %d)\n", MAX_MIXER_TRACKS);
+        }
+        return -1;
+    }
+    size_t idx = cfg->num_tracks;
+    double thresh0 = track_default_threshold(prof0, has_default_thresh, default_thresh);
+    double thresh1 = is_hybrid
+        ? hybrid_cvt_threshold(thresh0)
+        : track_default_threshold(prof1, has_default_thresh, default_thresh);
+
+    cfg->tracks[idx].profile = prof0;
+    cfg->tracks[idx].volume = vol * scale0;
+    cfg->tracks[idx].cpu_threshold = thresh0;
+    cfg->tracks[idx].has_cpu_threshold = 1;
+
+    cfg->tracks[idx + 1].profile = prof1;
+    cfg->tracks[idx + 1].volume = vol * scale1;
+    cfg->tracks[idx + 1].cpu_threshold = thresh1;
+    cfg->tracks[idx + 1].has_cpu_threshold = 1;
+    if (is_hybrid) {
+        cfg->tracks[idx + 1].has_temp_trigger = 1;
+        cfg->tracks[idx + 1].temp_threshold_c = HYBRID_TEMP_TRIGGER_MIN_C;
+        cfg->tracks[idx + 1].temp_max_c = HYBRID_TEMP_TRIGGER_MAX_C;
+        cfg->tracks[idx + 1].idle_rpm_override = HYBRID_CVT_IDLE_RPM;
+        cfg->tracks[idx + 1].temp_max_rpm = HYBRID_CVT_TEMP_MAX_RPM;
+    }
+
+    cfg->num_tracks += 2;
+    if (has_inline_vol) {
+        pending->count = 0;
+    } else {
+        pending->start_idx = idx;
+        pending->count = 2;
+        pending->scales[0] = scale0;
+        pending->scales[1] = scale1;
+    }
+    return 0;
 }
 
 static int parse_interval_value(const char *str, double *out_val) {
@@ -167,38 +231,27 @@ static int parse_profile_spec(
         }
 
         if (str_eq_ci(item, "geared+ev") || str_eq_ci(item, "geared-ev") || str_eq_ci(item, "car")) {
-            if (cfg->num_tracks + 2 > MAX_MIXER_TRACKS) {
-                if (err_stream) {
-                    fprintf(err_stream, "Error: too many sound profiles (max %d)\n", MAX_MIXER_TRACKS);
-                }
+            if (add_composite_tracks(cfg, pending,
+                                     SOUND_PROFILE_GEARED, 1.0,
+                                     SOUND_PROFILE_EV, 0.25,
+                                     0, vol, has_inline_vol,
+                                     has_default_thresh, default_thresh, err_stream) != 0) {
                 return -1;
             }
-            size_t idx = cfg->num_tracks;
-            cfg->tracks[idx].profile = SOUND_PROFILE_GEARED;
-            cfg->tracks[idx].volume = vol;
-            cfg->tracks[idx].cpu_threshold =
-                track_default_threshold(SOUND_PROFILE_GEARED, has_default_thresh, default_thresh);
-            cfg->tracks[idx].has_cpu_threshold = 1;
-            cfg->tracks[idx + 1].profile = SOUND_PROFILE_EV;
-            cfg->tracks[idx + 1].volume = vol * 0.25;
-            cfg->tracks[idx + 1].cpu_threshold =
-                track_default_threshold(SOUND_PROFILE_EV, has_default_thresh, default_thresh);
-            cfg->tracks[idx + 1].has_cpu_threshold = 1;
-            cfg->num_tracks += 2;
-            if (has_inline_vol) {
-                pending->count = 0;
-            } else {
-                pending->start_idx = idx;
-                pending->count = 2;
-                pending->scales[0] = 1.0;
-                pending->scales[1] = 0.25;
+        } else if (str_eq_ci(item, "hybrid")) {
+            if (add_composite_tracks(cfg, pending,
+                                     SOUND_PROFILE_EV, 1.0,
+                                     SOUND_PROFILE_CVT, 0.5,
+                                     1, vol, has_inline_vol,
+                                     has_default_thresh, default_thresh, err_stream) != 0) {
+                return -1;
             }
         } else {
             SoundProfile prof;
             if (sound_profile_from_str(item, &prof) != 0) {
                 if (err_stream) {
                     fprintf(err_stream,
-                            "Error: unknown profile '%s' (expected 'cvt', 'ev', 'geared', 'fan', or 'car')\n",
+                            "Error: unknown profile '%s' (expected 'cvt', 'ev', 'geared', 'fan', 'car', or 'hybrid')\n",
                             item);
                 }
                 return -1;
@@ -247,9 +300,10 @@ void cli_print_usage(const char *prog_name, FILE *out_stream) {
         "Plays one or more continuous engine/EV/fan sounds modulated by CPU usage or temperature.\n"
         "\n"
         "Options:\n"
-        "  -p, --profile <spec>     Sound profile: cvt, ev, geared, fan, car, geared+ev (default: %s)\n"
+        "  -p, --profile <spec>     Sound profile: cvt, ev, geared, fan, car, geared+ev, hybrid (default: %s)\n"
         "                           fan sounds like ev but follows CPU temperature instead of usage\n"
         "                           car / geared+ev / geared-ev plays geared at vol and ev at 0.25x vol\n"
+        "                           hybrid plays ev at vol and cvt at 0.5x vol (higher CPU or 50-80C)\n"
         "                           Repeat -p or use commas / :vol to layer sounds,\n"
         "                           e.g. -p ev:0.1 -p geared:0.2 or -p ev -v 0.1 -p geared -v 0.2\n"
         "  -v, --volume <level>     Volume from 0.0 to 1.0, or 0%% to 100%% (default: %.2f)\n"
@@ -366,8 +420,9 @@ CliParseResult cli_parse_args(int argc, char *const argv[], AppConfig *cfg, FILE
                         }
                     }
                     for (size_t i = 0; i < pending.thresh_count; i++) {
-                        cfg->tracks[pending.thresh_start_idx + i].cpu_threshold = thresh;
-                        cfg->tracks[pending.thresh_start_idx + i].has_cpu_threshold = 1;
+                        SoundTrackConfig *t = &cfg->tracks[pending.thresh_start_idx + i];
+                        t->cpu_threshold = t->has_temp_trigger ? hybrid_cvt_threshold(thresh) : thresh;
+                        t->has_cpu_threshold = 1;
                     }
                     pending.thresh_count = 0;
                 } else if (unit == THRESH_UNIT_CELSIUS) {

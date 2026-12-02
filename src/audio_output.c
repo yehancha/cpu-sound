@@ -152,7 +152,7 @@ AudioOutput *audio_output_start_tracks(double sample_rate,
 }
 
 AudioOutput *audio_output_start(double sample_rate, double volume, SoundProfile profile) {
-    SoundTrackConfig track = { profile, volume, 0.0, 0 };
+    SoundTrackConfig track = { .profile = profile, .volume = volume };
     return audio_output_start_tracks(sample_rate, &track, 1);
 }
 

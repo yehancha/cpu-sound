@@ -57,6 +57,11 @@ static void print_header(const AppConfig *cfg) {
                cfg->tracks[i].volume * 100.0);
         if (sound_profile_is_temp_driven(cfg->tracks[i].profile)) {
             printf(" [%g-100C]", cfg->tracks[i].cpu_threshold);
+        } else if (cfg->tracks[i].has_temp_trigger) {
+            printf(" [%g-100%%|%g-%gC]",
+                   cfg->tracks[i].cpu_threshold,
+                   cfg->tracks[i].temp_threshold_c,
+                   cfg->tracks[i].temp_max_c);
         } else if (cfg->tracks[i].cpu_threshold > 0.0) {
             printf(" [%g-100%%]", cfg->tracks[i].cpu_threshold);
         }
